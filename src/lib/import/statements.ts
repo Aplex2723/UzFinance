@@ -289,7 +289,7 @@ export async function importStatements(
   const toInsert: Candidate[] = [];
   for (const c of [...cands].sort((a, b) => a.date.localeCompare(b.date))) {
     const hit = existing
-      .filter((e) => !used.has(e.id) && e.kind === c.kind && e.cents === c.cents && (c.kind === "card_payment" ? dayDiff(e.date, c.date) <= 5 : e.cardId === c.card.id && dayDiff(e.date, c.date) <= 2))
+      .filter((e) => !used.has(e.id) && e.kind === c.kind && e.cents === c.cents && (c.kind === "card_payment" ? dayDiff(e.date, c.date) <= 5 : e.cardId === c.card.id && dayDiff(e.date, c.date) <= (e.fixed ? FIXED_MATCH_DAYS : 2)))
       .sort((a, b) => dayDiff(a.date, c.date) - dayDiff(b.date, c.date))[0];
     if (hit) {
       used.set(hit.id, c.stat);
@@ -355,15 +355,18 @@ export async function importStatements(
   return { docs: [...stats.values()], cardsCreated, byCategory, warnings };
 }
 
-type Existing = { id: number; cardId: number; cents: number; date: string; kind: "expense" | "card_payment" };
+/** `fixed`: cobro de un gasto fijo (src/lib/repo/fixed.ts). Su fecha es la programada y el banco a veces cobra días después. */
+type Existing = { id: number; cardId: number; cents: number; date: string; kind: "expense" | "card_payment"; fixed: boolean };
+const FIXED_MATCH_DAYS = 5;
 
 async function loadExisting(cands: { date: string }[]): Promise<Existing[]> {
   if (!cands.length) return [];
   const dates = cands.map((c) => c.date).sort();
-  const rows = await query<{ id: number; card_id: number; cents: number; d: string; kind: "expense" | "card_payment" }>(
-    `SELECT id, card_id, CAST(amount_cents AS float) AS cents, CONVERT(char(10), occurred_date, 23) AS d, kind
+  const rows = await query<{ id: number; card_id: number; cents: number; d: string; kind: "expense" | "card_payment"; fixed: number }>(
+    `SELECT id, card_id, CAST(amount_cents AS float) AS cents, CONVERT(char(10), occurred_date, 23) AS d, kind,
+       CASE WHEN fixed_charge_id IS NOT NULL THEN 1 ELSE 0 END AS fixed
      FROM dbo.transactions WHERE occurred_date BETWEEN @lo AND @hi`,
     { lo: t.date(shiftDay(dates[0], -6)), hi: t.date(shiftDay(dates.at(-1)!, 6)) },
   );
-  return rows.map((r) => ({ id: Number(r.id), cardId: r.card_id, cents: Number(r.cents), date: r.d, kind: r.kind }));
+  return rows.map((r) => ({ id: Number(r.id), cardId: r.card_id, cents: Number(r.cents), date: r.d, kind: r.kind, fixed: Number(r.fixed) === 1 }));
 }

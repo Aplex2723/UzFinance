@@ -67,3 +67,32 @@ export async function seriesTotals(from: string, to: string, grain: Grain): Prom
   );
   return rows.map((r) => ({ period: r.p, cents: N(r.cents), count: N(r.n) }));
 }
+
+export type MonthRow = { month: string; cents: number; count: number; purchases: number; fixedCents: number; msiCents: number; refundCents: number };
+
+/** Una fila por mes con movimientos: total, compras, cuánto fue de gastos fijos, cuánto de compras a MSI (a precio completo) y reembolsos. */
+export async function monthTotals(from: string, to: string): Promise<MonthRow[]> {
+  const rows = await query<{ m: string; cents: number; n: number; p: number; fx: number; msi: number; rf: number }>(
+    `SELECT FORMAT(x.occurred_date, 'yyyy-MM') AS m, CAST(SUM(x.amount_cents) AS float) AS cents, COUNT(*) AS n,
+       SUM(CASE WHEN x.amount_cents > 0 THEN 1 ELSE 0 END) AS p,
+       CAST(ISNULL(SUM(CASE WHEN x.fixed_charge_id IS NOT NULL THEN x.amount_cents END), 0) AS float) AS fx,
+       CAST(ISNULL(SUM(CASE WHEN x.plan_id IS NOT NULL THEN x.amount_cents END), 0) AS float) AS msi,
+       CAST(ISNULL(SUM(CASE WHEN x.amount_cents < 0 THEN -x.amount_cents END), 0) AS float) AS rf
+     FROM dbo.transactions x WHERE x.kind = 'expense' AND x.occurred_date BETWEEN @from AND @to
+     GROUP BY FORMAT(x.occurred_date, 'yyyy-MM') ORDER BY FORMAT(x.occurred_date, 'yyyy-MM')`,
+    range(from, to),
+  );
+  return rows.map((r) => ({ month: r.m, cents: N(r.cents), count: N(r.n), purchases: N(r.p), fixedCents: N(r.fx), msiCents: N(r.msi), refundCents: N(r.rf) }));
+}
+
+/** Gasto por (mes, categoría) en el rango, para los resúmenes mes a mes. */
+export async function monthCategoryTotals(from: string, to: string): Promise<{ month: string; name: string; cents: number }[]> {
+  const rows = await query<{ m: string; name: string | null; cents: number }>(
+    `SELECT FORMAT(x.occurred_date, 'yyyy-MM') AS m, k.name, CAST(SUM(x.amount_cents) AS float) AS cents
+     FROM dbo.transactions x LEFT JOIN dbo.categories k ON k.id = x.category_id
+     WHERE x.kind = 'expense' AND x.occurred_date BETWEEN @from AND @to
+     GROUP BY FORMAT(x.occurred_date, 'yyyy-MM'), k.name`,
+    range(from, to),
+  );
+  return rows.map((r) => ({ month: r.m, name: r.name ?? "Sin categoría", cents: N(r.cents) }));
+}

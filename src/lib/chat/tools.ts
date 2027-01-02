@@ -1,19 +1,22 @@
 import { z } from "zod";
 import { cleanLabel, STATUS_TEXT } from "@/lib/goals-recap";
 import { goalWhen, isFixedCategory, KIND_LABEL, PRIORITY_LABEL } from "@/lib/goals";
-import { ISSUER_LABEL, shiftMonth } from "@/lib/format";
+import { ISSUER_LABEL, monthLabel, shiftMonth } from "@/lib/format";
 import type { ToolSpec } from "@/lib/llm/stream";
 import { addMonthsIso } from "@/lib/msi";
 import { normalizeMerchant } from "@/lib/merchant";
 import { getRecurring } from "@/lib/repo/stats";
 import { matchCard } from "@/lib/repo/cards";
-import { cardTotals, categoryTotals, merchantTotals, seriesTotals } from "@/lib/repo/chat-queries";
+import { upcoming } from "@/lib/fixed";
+import { cardTotals, categoryTotals, merchantTotals, monthCategoryTotals, monthTotals, seriesTotals } from "@/lib/repo/chat-queries";
+import { getFixedOverview } from "@/lib/repo/fixed";
+import { getMonthRecap } from "@/lib/repo/month-recap";
 import { getGoalsOverview } from "@/lib/repo/goals-plan";
 import { getInsights } from "@/lib/repo/insights";
 import { getMsi } from "@/lib/repo/plans";
 import { getMonthlyIncome } from "@/lib/repo/settings";
 import { getTransactionSummary, listTransactions } from "@/lib/repo/transactions";
-import { currentMonth, localDate, monthRange } from "@/lib/time";
+import { currentMonth, daysInMonth, localDate, monthRange } from "@/lib/time";
 import { diffDays, isRealDate, isRealMonth, rangeDays, rangeError, SORT_IDS } from "@/lib/tx-filters";
 import { previousPeriod, pctChange } from "@/lib/tx-summary";
 import type { Card, Category } from "@/lib/types";
@@ -409,6 +412,146 @@ const TOOLS: AnyTool[] = [
         total_mensual_aproximado: pesos(rows.reduce((s, r) => s + r.avgCents, 0)),
         cargos: rows.map((r) => ({ comercio: cleanLabel(r.merchant), tarjeta: cleanLabel(r.card), meses_con_cargo_de_los_ultimos_6: r.months, monto_promedio: pesos(r.avgCents), ultimo_cargo: r.last, ultimo_monto: pesos(r.lastCents) })),
       };
+    },
+  }),
+
+  defineTool({
+    name: "fixed_expenses",
+    label: "Revisando tus gastos fijos",
+    description: "Gastos fijos que la persona dio de alta (crédito, renta, colegiatura, seguro…): cuánto paga al mes en total, cada uno con su monto, día de cobro, pagos hechos y restantes, saldo por pagar y fecha del último pago, qué se cobró y qué falta cobrar este mes, y los cobros de los próximos 30 días. Distintos de los MSI (installments_msi) y de los cargos recurrentes detectados solos (recurring_charges).",
+    schema: z.object({ include_finished: z.boolean().optional().describe("true = incluir también los terminados o ya liquidados.") }),
+    run: async (a, ctx) => {
+      const o = await getFixedOverview(ctx.now);
+      const list = a.include_finished ? o.charges : o.active;
+      const byId = new Map(o.charges.map((c) => [c.id, c]));
+      return {
+        total_mensual_vigente: pesos(o.monthlyCents),
+        saldo_por_pagar_de_los_que_tienen_fin: pesos(o.remainingCents),
+        terminas_el_ultimo_con_fin: o.lastEnd,
+        este_mes: { ya_cobrado: pesos(o.thisMonth.chargedCents), falta_cobrar: pesos(o.thisMonth.pendingCents) },
+        gastos_fijos: list.map((c) => ({
+          id: c.id, nombre: cleanLabel(c.name), monto_mensual: pesos(c.amountCents), tarjeta_o_cuenta: cleanLabel(c.cardName), categoria: c.categoryName ? cleanLabel(c.categoryName) : null,
+          dia_de_cobro: Number(c.firstOn.slice(8)), primer_cobro: c.firstOn, estado: c.status === "active" ? "vigente" : c.status === "ended" ? "terminado" : "liquidado",
+          pagos_hechos: c.paid, pagos_totales: c.nTotal, pagos_restantes: c.remaining, saldo_por_pagar: c.remainingCents === null ? null : pesos(c.remainingCents),
+          siguiente_cobro: c.nextOn, ultimo_cobro: c.lastOn ?? (c.status === "active" ? "sin fin" : null),
+        })),
+        proximos_30_dias: upcoming(o.charges, o.today, 30).map((u) => ({ fecha: u.on, nombre: cleanLabel(byId.get(u.id)?.name ?? u.name), monto: pesos(u.cents) })),
+      };
+    },
+  }),
+
+  defineTool({
+    name: "monthly_history",
+    label: "Revisando meses pasados",
+    description: "Resumen mes por mes de los meses pasados (por omisión los últimos 6 más el actual; hasta 24): total gastado, compras, promedio diario, % del ingreso, ahorro estimado, cuánto fue de gastos fijos y de compras a MSI, reembolsos, las 3 categorías con más gasto y el cambio contra el mes anterior. Úsala para '¿cómo me fue los últimos meses?', '¿cuál fue mi mes más caro?' o '¿cuánto gasté en agosto?'.",
+    schema: z.object({
+      months: z.coerce.number().int().min(1).max(24).default(6).describe("Cuántos meses hacia atrás además del que termina en 'until' (por omisión 6)."),
+      until: monthStr.optional().describe("Último mes a incluir, 'YYYY-MM'. Por omisión el mes en curso."),
+    }),
+    run: async (a, ctx) => {
+      const cur = currentMonth(ctx.now);
+      const until = a.until && a.until < cur ? a.until : cur;
+      const first = shiftMonth(until, -a.months);
+      const today = localDate(ctx.now);
+      const to = until === cur ? today : monthRange(until).to;
+      const from = `${first}-01`;
+      const [rows, cats, income] = await Promise.all([monthTotals(from, to), monthCategoryTotals(from, to), getMonthlyIncome()]);
+      const byMonth = new Map(rows.map((r) => [r.month, r]));
+      const out = [];
+      let prev: number | null = null;
+      for (let m = first; m <= until; m = shiftMonth(m, 1)) {
+        const r = byMonth.get(m);
+        const cents = r?.cents ?? 0;
+        const days = m === cur ? Number(today.slice(8)) : daysInMonth(m);
+        const top = cats.filter((c) => c.month === m && c.cents > 0).sort((x, y) => y.cents - x.cents).slice(0, 3);
+        out.push({
+          mes: m, nombre: monthLabel(m), ...(m === cur ? { en_curso: `va el día ${days} de ${daysInMonth(m)}` } : {}),
+          gastado: pesos(cents), compras: r?.purchases ?? 0, promedio_diario: pesos(days > 0 ? cents / days : 0),
+          porcentaje_del_ingreso: income > 0 ? pct((cents / income) * 100) : null, ahorro_estimado: income > 0 ? pesos(income - cents) : null,
+          gastos_fijos: pesos(r?.fixedCents ?? 0), compras_a_msi_precio_completo: pesos(r?.msiCents ?? 0), reembolsos: pesos(r?.refundCents ?? 0),
+          top_categorias: top.map((c) => ({ categoria: cleanLabel(c.name), gastado: pesos(c.cents), porcentaje: share(c.cents, cents) })),
+          cambio_vs_mes_anterior: prev !== null && m !== cur ? pct(pctChange(cents, prev)) : null,
+        });
+        prev = cents;
+      }
+      const closed = out.filter((o) => !("en_curso" in o) && o.gastado > 0);
+      const avg = closed.length ? closed.reduce((s, o) => s + o.gastado, 0) / closed.length : null;
+      const max = closed.reduce<(typeof closed)[number] | null>((b, o) => (!b || o.gastado > b.gastado ? o : b), null);
+      const min = closed.reduce<(typeof closed)[number] | null>((b, o) => (!b || o.gastado < b.gastado ? o : b), null);
+      return {
+        ingreso_mensual_vigente: income > 0 ? pesos(income) : null,
+        promedio_meses_cerrados: avg === null ? null : Math.round(avg * 100) / 100,
+        mes_mas_caro: max && { mes: max.mes, gastado: max.gastado },
+        mes_mas_barato: min && { mes: min.mes, gastado: min.gastado },
+        meses: out,
+        nota: "Los MSI cuentan a precio completo el mes de la compra (así los registra la app); los gastos fijos, el día de cada cobro.",
+      };
+    },
+  }),
+
+  defineTool({
+    name: "compare_months",
+    label: "Comparando meses",
+    description: "Compara dos meses: total, compras, y qué categorías y comercios subieron o bajaron más (y comercios nuevos). Si uno es el mes en curso, por omisión compara el mismo número de días de ambos para que sea justo. Úsala para '¿por qué gasté más en octubre que en septiembre?'.",
+    schema: z.object({
+      month_a: monthStr.describe("Mes base, 'YYYY-MM' (normalmente el anterior)."),
+      month_b: monthStr.describe("Mes a comparar, 'YYYY-MM' (normalmente el más reciente)."),
+      same_period: z.boolean().optional().describe("true = cortar ambos al mismo día del mes (por omisión true si uno es el mes en curso)."),
+    }),
+    run: async (a, ctx) => {
+      const today = localDate(ctx.now);
+      const cur = currentMonth(ctx.now);
+      if (a.month_a > cur || a.month_b > cur) throw new ToolArgError("Ese mes aún no llega");
+      if (a.month_a === a.month_b) throw new ToolArgError("Elige dos meses distintos");
+      const same = a.same_period ?? (a.month_a === cur || a.month_b === cur);
+      const cutDay = same ? Math.min(...[a.month_a, a.month_b].map((m) => (m === cur ? Number(today.slice(8)) : daysInMonth(m)))) : 31;
+      const span = (m: string) => {
+        const last = Math.min(cutDay, daysInMonth(m), m === cur ? Number(today.slice(8)) : 31);
+        return { from: `${m}-01`, to: `${m}-${String(last).padStart(2, "0")}` };
+      };
+      const A = span(a.month_a);
+      const B = span(a.month_b);
+      const [catA, catB, merA, merB, totA, totB] = await Promise.all([
+        categoryTotals(A.from, A.to), categoryTotals(B.from, B.to),
+        merchantTotals(A.from, A.to, { limit: 60 }), merchantTotals(B.from, B.to, { limit: 60 }),
+        monthTotals(A.from, A.to), monthTotals(B.from, B.to),
+      ]);
+      const ta = totA[0]?.cents ?? 0;
+      const tb = totB[0]?.cents ?? 0;
+      const catMap = new Map<string, { a: number; b: number }>();
+      for (const c of catA) catMap.set(c.name, { a: c.cents, b: 0 });
+      for (const c of catB) catMap.set(c.name, { a: catMap.get(c.name)?.a ?? 0, b: c.cents });
+      const catDiffs = [...catMap.entries()].filter(([, v]) => v.b !== v.a).sort(([, x], [, y]) => Math.abs(y.b - y.a) - Math.abs(x.b - x.a)).slice(0, 10)
+        .map(([name, v]) => ({ categoria: cleanLabel(name), mes_a: pesos(v.a), mes_b: pesos(v.b), diferencia: pesos(v.b - v.a), cambio_porcentual: pct(pctChange(v.b, v.a)) }));
+      const mA = new Map(merA.map((m) => [normalizeMerchant(m.merchant), m]));
+      const mB = new Map(merB.map((m) => [normalizeMerchant(m.merchant), m]));
+      const keys = new Set([...mA.keys(), ...mB.keys()]);
+      const merDiffs = [...keys].map((k) => ({ k, name: (mB.get(k) ?? mA.get(k))!.merchant, a: mA.get(k)?.cents ?? 0, b: mB.get(k)?.cents ?? 0 }));
+      const fmt = (m: (typeof merDiffs)[number]) => ({ comercio: cleanLabel(m.name), mes_a: pesos(m.a), mes_b: pesos(m.b), diferencia: pesos(m.b - m.a) });
+      return {
+        mes_a: { mes: a.month_a, desde: A.from, hasta: A.to, gastado: pesos(ta), compras: totA[0]?.purchases ?? 0, gastos_fijos: pesos(totA[0]?.fixedCents ?? 0) },
+        mes_b: { mes: a.month_b, desde: B.from, hasta: B.to, gastado: pesos(tb), compras: totB[0]?.purchases ?? 0, gastos_fijos: pesos(totB[0]?.fixedCents ?? 0) },
+        mismo_numero_de_dias: same,
+        diferencia: pesos(tb - ta), cambio_porcentual: pct(pctChange(tb, ta)),
+        categorias_que_mas_cambiaron: catDiffs,
+        comercios_que_mas_subieron: merDiffs.filter((m) => m.b - m.a > 0).sort((x, y) => (y.b - y.a) - (x.b - x.a)).slice(0, 8).map(fmt),
+        comercios_que_mas_bajaron: merDiffs.filter((m) => m.b - m.a < 0).sort((x, y) => (x.b - x.a) - (y.b - y.a)).slice(0, 8).map(fmt),
+        comercios_nuevos_en_mes_b: merDiffs.filter((m) => m.a === 0 && m.b > 0).sort((x, y) => y.b - x.b).slice(0, 8).map((m) => ({ comercio: cleanLabel(m.name), gastado: pesos(m.b) })),
+        nota: "Comercios: solo los 60 con más gasto de cada mes.",
+      };
+    },
+  }),
+
+  defineTool({
+    name: "month_recap",
+    label: "Leyendo el análisis del mes",
+    description: "El análisis escrito del mes que la persona generó con IA en la app (si existe), con la fecha en que se generó. Para las cifras actualizadas usa month_overview.",
+    schema: z.object({ month: monthStr.optional().describe("'YYYY-MM'. Por omisión, el mes anterior.") }),
+    run: async (a, ctx) => {
+      const month = a.month ?? shiftMonth(currentMonth(ctx.now), -1);
+      const r = await getMonthRecap(month);
+      if (!r) return { mes: month, analisis: null, nota: "No hay análisis guardado de ese mes; usa month_overview y monthly_history para las cifras." };
+      return { mes: month, generado: r.at.slice(0, 10), analisis: r.text.slice(0, 6000), nota: "Texto generado en su momento: las cifras pudieron cambiar después (usa month_overview para las actuales)." };
     },
   }),
 

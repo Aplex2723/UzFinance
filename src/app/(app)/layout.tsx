@@ -8,6 +8,7 @@ import { listCards } from "@/lib/repo/cards";
 import { listCategories } from "@/lib/repo/categories";
 import { maybeRunPeriodicAlerts, unreadAlertCount } from "@/lib/repo/alerts";
 import { pendingDocumentCount } from "@/lib/repo/documents";
+import { maybePostFixedCharges } from "@/lib/repo/fixed";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +17,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   // Las alertas periódicas (ritmo, picos, meta) deben correr aunque pasen días sin compras: abrir la app las dispara.
   // Va DESPUÉS de responder y nunca lanza: no puede retrasar ni romper el render. Está limitada a una corrida cada ~15 min.
   after(() => maybeRunPeriodicAlerts().catch(() => {}));
+  // Igual con los gastos fijos: el cobro del día se registra al abrir la app (LiveRefresh muestra el cambio en cuanto entra).
+  after(() => maybePostFixedCharges());
   const [cards, categories, docs, alerts] = await Promise.all([
     listCards(true),
     listCategories(),

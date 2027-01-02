@@ -6,7 +6,7 @@ import type { Insights } from "@/lib/repo/insights";
 
 const ins = (o: Partial<Insights> = {}): Insights => ({
   month: "2026-10", isCurrent: true, income: 350_000_00, spent: 120_000_00, saved: 230_000_00, usedPct: 34.3, savedPct: 65.7, elapsedDays: 13, daysInMonth: 31, remainingDays: 18,
-  avgPerDay: 9_230_77, prevAvgPerDay: 8_000_00, projected: 286_153_00, projectedPct: 81.8, dailyAllowance: 12_777_00, noSpendDays: 2, avgTicket: 1_500_00, count: 80,
+  avgPerDay: 9_230_77, prevAvgPerDay: 8_000_00, projected: 286_153_00, projectedPct: 81.8, fixedCharged: 0, fixedPending: 0, dailyAllowance: 12_777_00, noSpendDays: 2, avgTicket: 1_500_00, count: 80,
   topDay: { date: "2026-10-07", cents: 20_000_00 }, topWeekday: { name: "viernes", cents: 30_000_00 },
   history: [
     { month: "2026-08", spent: 200_000_00, income: 350_000_00, saved: 150_000_00, savedPct: 42.9, usedPct: 57.1, avgPerDay: 0, days: 31, deltaPct: null },

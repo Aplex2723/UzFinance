@@ -6,6 +6,7 @@ import { BodyTooLargeError, readLimitedText } from "@/lib/security/body";
 import { mcpFailures as failures, mcpPerIp as perIp, mcpPerToken as perToken } from "@/lib/security/ingest-limiters";
 import { clientIp, RateLimiter } from "@/lib/security/ratelimit";
 import { verifyNamedToken } from "@/lib/security/token";
+import { maybePostFixedCharges } from "@/lib/repo/fixed";
 import { handleMessage, type RpcResponse } from "./server";
 import { executeWriteTool } from "./write-tools";
 
@@ -72,6 +73,8 @@ async function handle(req: Request): Promise<{ res: Response; who: string; metho
       return { res: rpc({ jsonrpc: "2.0", id: null, error: { code: -32600, message: `El lote debe tener de 1 a ${MAX_BATCH} mensajes` } }, 400), who, methods: [] };
     }
     const methods = messages.map((m) => (typeof m?.method === "string" ? String(m.method).slice(0, 40) : "?"));
+    // Sin cron: los cobros de gastos fijos que ya tocan se registran antes de contestar (a lo más cada 5 min; nunca lanza).
+    if (methods.includes("tools/call")) await maybePostFixedCharges();
     const ctx = lazyToolCtx();
     const callTool = async (name: string, rawArgs: string) => {
       try {

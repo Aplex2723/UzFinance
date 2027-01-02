@@ -22,7 +22,9 @@ export const SERVER_INSTRUCTIONS_WRITER =
   "(Mexico City time); field names are in Spanish. Read tools answer questions about spending; quote their results as returned and use " +
   "`calculate` for arithmetic. To record an expense the person tells you, call `add_expense` with the TOTAL amount, the merchant and the " +
   "card (use `list_cards` if unsure; ask if anything is missing). If it answers with `necesita`, ask the person and only then call again " +
-  "with that flag set to true. Use `delete_expense` with the returned id to undo. Tools never return notes, authorization codes or account numbers.";
+  "with that flag set to true. Use `delete_expense` with the returned id to undo. For a monthly commitment (loan payment, rent, tuition, " +
+  "insurance) use `add_fixed_expense` instead: each charge is recorded as an expense on its due date; `end_fixed_expense` stops it. " +
+  "For past months use `monthly_history`, `compare_months` and `month_recap`. Tools never return notes, authorization codes or account numbers.";
 
 export type RpcId = string | number | null;
 export type RpcResponse = { jsonrpc: "2.0"; id: RpcId; result: unknown } | { jsonrpc: "2.0"; id: RpcId; error: { code: number; message: string } };

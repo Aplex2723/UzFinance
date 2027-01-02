@@ -147,7 +147,7 @@ export function periodLabel(p: PeriodFields, today: string): string | null {
 
 /* ---------------------------------------------------------------- fuentes --- */
 
-export const SOURCE_IDS = ["shortcut", "email", "statement", "receipt", "manual", "whatsapp", "telegram", "mcp"] as const;
+export const SOURCE_IDS = ["shortcut", "email", "statement", "receipt", "manual", "whatsapp", "telegram", "mcp", "fixed"] as const;
 export type SourceId = (typeof SOURCE_IDS)[number];
 
 /**
@@ -165,6 +165,7 @@ export const SOURCE_TOKENS: Record<SourceId, readonly string[]> = {
   whatsapp: ["whatsapp", `whatsapp${DATED_SUFFIX}`],
   telegram: ["telegram", `telegram${DATED_SUFFIX}`],
   mcp: ["mcp", `mcp${DATED_SUFFIX}`],
+  fixed: ["fixed"],
 };
 
 export const SOURCE_FILTER_LABEL: Record<SourceId, string> = {
@@ -176,6 +177,7 @@ export const SOURCE_FILTER_LABEL: Record<SourceId, string> = {
   whatsapp: SOURCE_UI_LABELS.whatsapp,
   telegram: SOURCE_UI_LABELS.telegram,
   mcp: SOURCE_UI_LABELS.mcp,
+  fixed: SOURCE_UI_LABELS.fixed,
 };
 
 export const SOURCE_FILTER_HINT: Record<SourceId, string> = {
@@ -187,6 +189,7 @@ export const SOURCE_FILTER_HINT: Record<SourceId, string> = {
   whatsapp: "Lo tecleaste por WhatsApp",
   telegram: "Lo tecleaste por Telegram",
   mcp: "Lo registró tu asistente de IA por el servidor MCP (p. ej. Muse)",
+  fixed: "Cobro de un gasto fijo (crédito, renta…) registrado solo el día que tocaba",
 };
 
 export const isSourceId = (s: string): s is SourceId => (SOURCE_IDS as readonly string[]).includes(s);

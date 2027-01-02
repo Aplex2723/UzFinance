@@ -111,3 +111,43 @@ export const listQuery = z.object({
   if (err) ctx.addIssue({ code: "custom", path: ["from"], message: err });
   if (v.min !== undefined && v.max !== undefined && v.min > v.max) ctx.addIssue({ code: "custom", path: ["min"], message: "'min' no puede ser mayor que 'max'" });
 });
+
+const centsField = z.union([z.string().trim().min(1).max(32), z.number()]).transform((v, ctx) => {
+  try {
+    const c = parseAmountToCents(v);
+    if (c <= 0) throw new Error("El monto debe ser mayor a cero");
+    return c;
+  } catch (e) {
+    ctx.addIssue({ code: "custom", message: (e as Error).message });
+    return z.NEVER;
+  }
+});
+
+/** Gasto fijo (crédito, renta…): cada mes el mismo día que `first_on`, por `payments` pagos (null = sin fin). */
+export const fixedChargeSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    amount: centsField,
+    card_id: z.number().int().positive(),
+    category_id: z.number().int().positive().nullable().optional().transform((v) => v ?? null),
+    first_on: z.string().refine(isRealDate, "fecha inválida (YYYY-MM-DD)"),
+    payments: z.number().int().min(1).max(600).nullable(),
+    notes: optText(300),
+    /** Registrar también los cobros anteriores a hoy (por omisión se asume que ya están en tus movimientos). */
+    include_past: z.boolean().optional(),
+  })
+  .strict();
+
+/** Edición: solo afecta a los cobros futuros. La fecha del primer cobro no cambia (bórralo y créalo de nuevo). */
+export const fixedChargePatchSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    amount: centsField.optional(),
+    card_id: z.number().int().positive().optional(),
+    category_id: z.number().int().positive().nullable().optional(),
+    payments: z.number().int().min(1).max(600).nullable().optional(),
+    notes: optText(300).optional(),
+    /** "end" = terminarlo hoy; "resume" = reactivarlo. */
+    action: z.enum(["end", "resume"]).optional(),
+  })
+  .strict();

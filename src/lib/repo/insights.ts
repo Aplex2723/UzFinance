@@ -2,6 +2,7 @@ import { query, t } from "@/lib/db/pool";
 import { buildInsights, type InsightMessage } from "@/lib/insights";
 import { currentMonth, daysInMonth, prevMonth } from "@/lib/time";
 import { shiftMonth } from "@/lib/format";
+import { fixedMonthLoad } from "./fixed";
 import { getMonthlyIncome } from "./settings";
 import { cutoffDay, dailyTotals, getWeekdayTotals } from "./stats";
 
@@ -26,6 +27,9 @@ export type Insights = {
   prevAvgPerDay: number;
   projected: number;
   projectedPct: number | null;
+  /** Gastos fijos del mes: ya cobrados y los que faltan (solo el mes en curso; ver src/lib/fixed.ts). */
+  fixedCharged: number;
+  fixedPending: number;
   dailyAllowance: number | null;
   noSpendDays: number;
   avgTicket: number;
@@ -47,7 +51,7 @@ export async function getInsights(month: string, now = new Date()): Promise<Insi
   const prevCut = Math.min(cut, daysInMonth(prev));
   const firstHistory = shiftMonth(month, -11);
 
-  const [income, daily, prevDaily, hist, purchases, cats, merchants, weekday] = await Promise.all([
+  const [income, daily, prevDaily, hist, purchases, cats, merchants, weekday, fixed] = await Promise.all([
     getMonthlyIncome(),
     dailyTotals(day(month, 1), day(month, cut)),
     dailyTotals(day(prev, 1), day(prev, prevCut)),
@@ -76,6 +80,7 @@ export async function getInsights(month: string, now = new Date()): Promise<Insi
       { from: t.date(day(month, 1)), to: t.date(day(month, cut)) },
     ),
     getWeekdayTotals(month),
+    isCurrent ? fixedMonthLoad(month, now).catch(() => null) : Promise.resolve(null),
   ]);
 
   const spent = [...daily.values()].reduce((a, b) => a + b, 0);
@@ -85,7 +90,10 @@ export async function getInsights(month: string, now = new Date()): Promise<Insi
   const count = N(purchases[0]?.n);
   const purchasesTotal = N(purchases[0]?.cents);
   const avgPerDay = cut > 0 ? spent / cut : 0;
-  const projected = isCurrent ? Math.round(avgPerDay * dim) : spent;
+  // Los gastos fijos (crédito, renta…) no se extrapolan como gasto diario: se proyecta el resto y se suman los fijos del mes completo.
+  const fixedCharged = fixed?.chargedCents ?? 0;
+  const fixedPending = fixed?.pendingCents ?? 0;
+  const projected = isCurrent ? Math.round((cut > 0 ? Math.max(0, spent - fixedCharged) / cut : 0) * dim) + fixedCharged + fixedPending : spent;
   const prevFull = N(histMap.get(prev)?.cents);
   const prevAvgPerDay = prevFull / daysInMonth(prev);
   const remainingDays = isCurrent ? dim - cut : 0;
@@ -129,7 +137,9 @@ export async function getInsights(month: string, now = new Date()): Promise<Insi
     savedPct: income > 0 ? ((income - spent) / income) * 100 : null,
     elapsedDays: cut, daysInMonth: dim, remainingDays, avgPerDay, prevAvgPerDay, projected,
     projectedPct: income > 0 ? (projected / income) * 100 : null,
-    dailyAllowance: isCurrent && income > 0 && remainingDays > 0 ? Math.max(0, Math.round((income - spent) / remainingDays)) : null,
+    fixedCharged, fixedPending,
+    // Lo que puedes gastar al día ya descuenta los fijos que aún faltan cobrar este mes.
+    dailyAllowance: isCurrent && income > 0 && remainingDays > 0 ? Math.max(0, Math.round((income - spent - fixedPending) / remainingDays)) : null,
     noSpendDays,
     avgTicket: count > 0 ? Math.round(purchasesTotal / count) : 0,
     count, topDay, topWeekday, history, categoryDeltas, topMerchants: merchants.map((r) => ({ merchant: r.merchant, cents: N(r.cents), count: N(r.n) })), messages,
