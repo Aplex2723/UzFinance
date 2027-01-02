@@ -115,13 +115,13 @@ describe("gastos fijos y analítica por MCP", () => {
     expect(ok.isError).toBe(false);
     expect(ok.data).toMatchObject({ registrado: true, monto_mensual: 8500, pagos_totales: 36, dia_de_cobro: 28 });
 
-    const list = await mcp("fixed_expenses", {});
+    const list = await mcp("list_fixed_expenses", {});
     expect(list.data.total_mensual_vigente).toBe(8500);
     expect(list.data.gastos_fijos[0]).toMatchObject({ id: ok.data.id, nombre: "Crédito auto", pagos_totales: 36, estado: "vigente" });
 
     const del = await mcp("delete_fixed_expense", { id: ok.data.id });
     expect(del.data).toMatchObject({ borrado: true });
-    expect((await mcp("fixed_expenses", {})).data.gastos_fijos).toHaveLength(0);
+    expect((await mcp("list_fixed_expenses", {})).data.gastos_fijos).toHaveLength(0);
   });
 
   it("payments_done con day_of_month: el próximo cobro es el pago siguiente y los pasados no se registran", async () => {

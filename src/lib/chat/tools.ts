@@ -3,12 +3,14 @@ import { cleanLabel, STATUS_TEXT } from "@/lib/goals-recap";
 import { goalWhen, isFixedCategory, KIND_LABEL, PRIORITY_LABEL } from "@/lib/goals";
 import { ISSUER_LABEL, monthLabel, shiftMonth } from "@/lib/format";
 import type { ToolSpec } from "@/lib/llm/stream";
-import { addMonthsIso } from "@/lib/msi";
+import { addMonthsIso, billDate } from "@/lib/msi";
 import { normalizeMerchant } from "@/lib/merchant";
 import { getRecurring } from "@/lib/repo/stats";
 import { matchCard } from "@/lib/repo/cards";
-import { upcoming } from "@/lib/fixed";
-import { cardTotals, categoryTotals, merchantTotals, monthCategoryTotals, monthTotals, seriesTotals } from "@/lib/repo/chat-queries";
+import { assignedMonthOf, hasOccurrence, occurrenceOn, upcoming } from "@/lib/fixed";
+import { ACCOUNT_KIND_LABEL, listAccounts, liquidTotal } from "@/lib/repo/accounts";
+import { listGoals } from "@/lib/repo/goals";
+import { cardTotals, categoryTotals, incomeRows, merchantTotals, monthCategoryTotals, monthTotals, periodBreakdown, seriesTotals, type Breakdown } from "@/lib/repo/chat-queries";
 import { getFixedOverview } from "@/lib/repo/fixed";
 import { getMonthRecap } from "@/lib/repo/month-recap";
 import { getGoalsOverview } from "@/lib/repo/goals-plan";
@@ -81,7 +83,33 @@ export function resolvePeriod(a: { month?: string; from?: string; to?: string },
   return { from, to };
 }
 
+/** Tipo de movimiento, como lo ve el cliente (en español). */
+export const TIPO_OUT = { expense: "gasto", card_payment: "pago_tarjeta", transfer: "transferencia", saving: "ahorro", income: "ingreso" } as const;
+
+/** Rango que PUEDE ser futuro (calendario de cargos): mes | desde/hasta (alias en inglés month/from/to). Máximo ~13 meses. */
+function resolveRange(a: { month?: string; from?: string; to?: string }, today: string): { from: string; to: string } {
+  if (a.month && (a.from || a.to)) throw new ToolArgError("Usa 'mes' o 'desde'/'hasta', no ambos");
+  if (a.month) return monthRange(a.month);
+  if (!a.from && !a.to) return monthRange(currentMonth(new Date(`${today}T12:00:00Z`)));
+  const from = a.from ?? today;
+  const to = a.to ?? addMonthsIso(from, 1);
+  if (to < from) throw new ToolArgError("'hasta' es anterior a 'desde'");
+  if (rangeDays(from, to) > 400) throw new ToolArgError("Rango máximo: 13 meses");
+  return { from, to };
+}
+
 const periodOut = (r: { from: string; to: string }) => ({ desde: r.from, hasta: r.to, dias: rangeDays(r.from, r.to) });
+
+/** Campos del desglose (aditivos en spending_summary y month_overview). Solo 'gasto' cuenta: pagos de tarjeta, transferencias y ahorro nunca. */
+const breakdownOut = (b: Breakdown) => ({
+  total_gasto: pesos(b.totalCents),
+  total_fijos: pesos(b.fixedCents),
+  total_variable: pesos(b.variableCents),
+  total_fuera_de_meta: pesos(b.offBudgetCents),
+  total_variable_en_meta: pesos(b.variableInBudgetCents),
+  total_ingresos: pesos(b.incomeCents),
+  flujo_neto: pesos(b.netFlowCents),
+});
 
 /** Una sola coincidencia o error: exacta primero; si no, parcial solo cuando es única (nunca "la primera que se parezca"). */
 function pickOne<T extends { name: string }>(ref: string, items: T[], what: string): T {
@@ -114,16 +142,17 @@ const TOOLS: AnyTool[] = [
   defineTool({
     name: "spending_summary",
     label: "Revisando tus gastos",
-    description: "Resumen del gasto en un periodo: total, número de compras, ticket y promedio diario, compra más grande, comercio con más gasto y comparación con el periodo equivalente anterior. Úsala para '¿cuánto gasté…?'.",
+    description: "Resumen del gasto en un periodo: total (con desglose fijos / variable / fuera de meta / variable en meta, ingresos registrados y flujo neto), número de compras, ticket y promedio diario, compra más grande, comercio con más gasto y comparación con el periodo equivalente anterior. Úsala para '¿cuánto gasté…?'.",
     schema: z.object(periodFields),
     run: async (a, ctx) => {
       const today = localDate(ctx.now);
       const r = resolvePeriod(a, today);
-      const s = await getTransactionSummary({ from: r.from, to: r.to, kind: "expense" }, { today });
+      const [s, b] = await Promise.all([getTransactionSummary({ from: r.from, to: r.to, kind: "expense" }, { today }), periodBreakdown(r.from, r.to)]);
       const days = rangeDays(r.from, r.to);
       return {
         periodo: periodOut(r),
         total_gastado: pesos(s.totalCents),
+        ...breakdownOut(b),
         movimientos: s.count,
         compras: s.purchaseCount,
         reembolsos: pesos(s.refundCents),
@@ -142,16 +171,20 @@ const TOOLS: AnyTool[] = [
   defineTool({
     name: "month_overview",
     label: "Analizando el mes",
-    description: "Cómo va un mes frente al ingreso mensual: gastado, % del ingreso, ahorro o déficit, proyección al cierre, cuánto puedes gastar al día lo que resta, días sin gasto, día y día de la semana más caros, e historial de los últimos meses. Úsala para '¿cómo voy este mes?'.",
+    description: "Cómo va un mes frente al ingreso mensual: gastado (con desglose fijos / variable / fuera de meta / variable en meta), ingresos registrados y flujo neto, % del ingreso, ahorro o déficit, proyección al cierre, cuánto puedes gastar al día lo que resta, días sin gasto, día y día de la semana más caros, e historial de los últimos meses. Úsala para '¿cómo voy este mes?'.",
     schema: z.object({ month: monthStr.optional().describe("'YYYY-MM'. Por omisión, el mes en curso.") }),
     run: async (a, ctx) => {
-      const i = await getInsights(a.month ?? currentMonth(ctx.now), ctx.now);
+      const month = a.month ?? currentMonth(ctx.now);
+      const today = localDate(ctx.now);
+      const mr = monthRange(month);
+      const [i, b] = await Promise.all([getInsights(month, ctx.now), periodBreakdown(mr.from, mr.to < today ? mr.to : today)]);
       const prevSame = i.categoryDeltas.reduce((s, c) => s + c.prevCents, 0);
       return {
         mes: i.month,
         situacion: i.isCurrent ? `mes en curso, va el día ${i.elapsedDays} de ${i.daysInMonth}` : "mes cerrado",
         ingreso_mensual: i.income > 0 ? pesos(i.income) : null,
         gastado: pesos(i.spent),
+        ...breakdownOut(b),
         porcentaje_del_ingreso_gastado: pct(i.usedPct),
         ahorro_o_deficit_hasta_hoy: i.income > 0 ? pesos(i.saved) : null,
         ...(i.isCurrent ? { proyeccion_al_cierre: pesos(i.projected), porcentaje_del_ingreso_proyectado: pct(i.projectedPct), puedes_gastar_al_dia_lo_que_resta: i.dailyAllowance === null ? null : pesos(i.dailyAllowance), dias_restantes: i.remainingDays } : {}),
@@ -292,8 +325,9 @@ const TOOLS: AnyTool[] = [
         monto_total_de_todas_las_coincidencias: pesos(sum.totalCents),
         mostrando: list.rows.length,
         movimientos: list.rows.map((x) => ({
-          fecha: x.occurred_date, monto: pesos(x.amount_cents), comercio: cleanLabel(x.merchant_raw), categoria: x.category_name ? cleanLabel(x.category_name) : null,
+          id: Number(x.id), fecha: x.occurred_date, monto: pesos(x.amount_cents), comercio: cleanLabel(x.merchant_raw), categoria: x.category_name ? cleanLabel(x.category_name) : null,
           tarjeta: cleanLabel(x.card_name), a_meses_sin_intereses: x.plan_id !== null,
+          tipo: TIPO_OUT[x.kind], es_fijo: x.is_fixed, fijo_id: x.fixed_charge_id, fuera_de_meta: x.off_budget, mes_asignado: x.assigned_month ?? x.occurred_date.slice(0, 7),
         })),
       };
     },
@@ -416,7 +450,7 @@ const TOOLS: AnyTool[] = [
   }),
 
   defineTool({
-    name: "fixed_expenses",
+    name: "list_fixed_expenses",
     label: "Revisando tus gastos fijos",
     description: "Gastos fijos que la persona dio de alta (crédito, renta, colegiatura, seguro…): cuánto paga al mes en total, cada uno con su monto, día de cobro, pagos hechos y restantes, saldo por pagar y fecha del último pago, qué se cobró y qué falta cobrar este mes, y los cobros de los próximos 30 días. Distintos de los MSI (installments_msi) y de los cargos recurrentes detectados solos (recurring_charges).",
     schema: z.object({ include_finished: z.boolean().optional().describe("true = incluir también los terminados o ya liquidados.") }),
@@ -552,6 +586,96 @@ const TOOLS: AnyTool[] = [
       const r = await getMonthRecap(month);
       if (!r) return { mes: month, analisis: null, nota: "No hay análisis guardado de ese mes; usa month_overview y monthly_history para las cifras." };
       return { mes: month, generado: r.at.slice(0, 10), analisis: r.text.slice(0, 6000), nota: "Texto generado en su momento: las cifras pudieron cambiar después (usa month_overview para las actuales)." };
+    },
+  }),
+
+  defineTool({
+    name: "upcoming_charges",
+    label: "Revisando próximos cargos",
+    description: "Calendario de cargos esperados en un rango (por omisión el mes en curso completo): mensualidades MSI vigentes, gastos fijos programados y cargos recurrentes detectados (estimados). Cada uno con fecha, concepto, monto, origen y si ya pasó; más total_esperado y desglose por origen. Úsala para '¿cuánto del mes ya está comprometido?'.",
+    schema: z.object({
+      mes: monthStr.optional().describe("Un mes completo 'YYYY-MM' (puede ser futuro)."),
+      desde: dateStr.optional().describe("Inicio 'YYYY-MM-DD'."),
+      hasta: dateStr.optional().describe("Fin 'YYYY-MM-DD' (incluido)."),
+      month: monthStr.optional().describe("Alias de 'mes'."),
+      from: dateStr.optional().describe("Alias de 'desde'."),
+      to: dateStr.optional().describe("Alias de 'hasta'."),
+    }),
+    run: async (a, ctx) => {
+      const today = localDate(ctx.now);
+      const r = resolveRange({ month: a.mes ?? a.month, from: a.desde ?? a.from, to: a.hasta ?? a.to }, today);
+      const [msi, fixed, rec] = await Promise.all([getMsi(ctx.now), getFixedOverview(ctx.now), getRecurring(ctx.now)]);
+      type Item = { fecha: string; concepto: string; monto: number; origen: "msi" | "fijo" | "recurrente"; tarjeta: string | null; ya_paso: boolean; estimado?: boolean; mes_asignado?: string };
+      const items: Item[] = [];
+      for (const p of msi.active) {
+        for (let i = 1; i <= p.nTotal; i++) {
+          const on = billDate(p, i);
+          if (on > r.to) break;
+          if (on >= r.from) items.push({ fecha: on, concepto: `${cleanLabel(p.merchant)} (MSI ${i}/${p.nTotal})`, monto: pesos(p.monthlyCents), origen: "msi", tarjeta: cleanLabel(p.cardName), ya_paso: on <= today });
+        }
+      }
+      for (const c of fixed.charges) {
+        for (let k = 0; hasOccurrence(c, k); k++) {
+          const on = occurrenceOn(c.firstOn, k);
+          if (on > r.to) break;
+          if (on >= r.from) items.push({ fecha: on, concepto: cleanLabel(c.name) + (c.nTotal ? ` (${k + 1}/${c.nTotal})` : ""), monto: pesos(c.amountCents), origen: "fijo", tarjeta: cleanLabel(c.cardName), ya_paso: on <= today, ...(c.monthOffset ? { mes_asignado: assignedMonthOf(c, on) } : {}) });
+        }
+      }
+      // Recurrentes detectados: el siguiente cargo se estima un mes después del último (y así sucesivamente).
+      for (const x of rec) {
+        for (let k = 1; k <= 14; k++) {
+          const on = addMonthsIso(x.last, k);
+          if (on > r.to) break;
+          if (on >= r.from) items.push({ fecha: on, concepto: cleanLabel(x.merchant), monto: pesos(x.avgCents), origen: "recurrente", tarjeta: cleanLabel(x.card), ya_paso: on <= today, estimado: true });
+        }
+      }
+      items.sort((x, y) => x.fecha.localeCompare(y.fecha) || x.concepto.localeCompare(y.concepto));
+      const sum = (o?: Item["origen"]) => Math.round(items.filter((i) => !o || i.origen === o).reduce((s2, i) => s2 + i.monto * 100, 0)) / 100;
+      return {
+        periodo: { desde: r.from, hasta: r.to },
+        total_esperado: sum(), total_msi: sum("msi"), total_fijos: sum("fijo"), total_recurrentes: sum("recurrente"),
+        falta_por_cargar: Math.round(items.filter((i) => !i.ya_paso).reduce((s2, i) => s2 + i.monto * 100, 0)) / 100,
+        cargos: items.slice(0, 120),
+        nota: "Los recurrentes son estimados (promedio de los últimos meses). Los gastos fijos ya cobrados también están en tus movimientos.",
+      };
+    },
+  }),
+
+  defineTool({
+    name: "income_summary",
+    label: "Revisando tus ingresos",
+    description: "Ingresos registrados en un periodo (por omisión el mes en curso): total neto en MXN y desglose por fuente (cliente o empleador) con monto original, moneda, tipo de cambio, comisión y neto, más el flujo neto (ingresos − gasto).",
+    schema: z.object(periodFields),
+    run: async (a, ctx) => {
+      const r = resolvePeriod(a, localDate(ctx.now));
+      const [rows, b] = await Promise.all([incomeRows(r.from, r.to), periodBreakdown(r.from, r.to)]);
+      const bySource = new Map<string, typeof rows>();
+      for (const x of rows) bySource.set(x.source, [...(bySource.get(x.source) ?? []), x]);
+      return {
+        periodo: periodOut(r),
+        total_neto: pesos(b.incomeCents), total_gasto: pesos(b.totalCents), flujo_neto: pesos(b.netFlowCents),
+        por_fuente: [...bySource.entries()].map(([src, xs]) => ({
+          fuente: cleanLabel(src), neto_mxn: pesos(xs.reduce((s2, x) => s2 + x.netCents, 0)), comisiones: pesos(xs.reduce((s2, x) => s2 + (x.feeCents ?? 0), 0)),
+          movimientos: xs.map((x) => ({ id: x.id, fecha: x.date, neto_mxn: pesos(x.netCents), moneda_original: x.origCurrency ?? "MXN", monto_original: x.origCents === null ? pesos(x.netCents) : pesos(x.origCents), tipo_cambio: x.fxRate, comision: x.feeCents === null ? null : pesos(x.feeCents), cuenta_destino: cleanLabel(x.account) })),
+        })).sort((x, y) => y.neto_mxn - x.neto_mxn),
+        nota: rows.length ? undefined : "No hay ingresos registrados en el periodo (se registran con add_income).",
+      };
+    },
+  }),
+
+  defineTool({
+    name: "list_accounts",
+    label: "Revisando tus cuentas",
+    description: "Cuentas e instrumentos con saldo (banco, ahorro/cajitas, inversión/CETES, efectivo): saldo, institución, fecha del saldo y metas ligadas, más el total de patrimonio líquido y por tipo.",
+    schema: z.object({}),
+    run: async () => {
+      const [accs, goals] = await Promise.all([listAccounts(), listGoals()]);
+      const gname = new Map(goals.map((g) => [g.id, g.name]));
+      const byKind = Object.fromEntries(Object.keys(ACCOUNT_KIND_LABEL).map((k) => [k, pesos(accs.filter((x) => x.kind === k).reduce((s2, x) => s2 + x.balanceCents, 0))]));
+      return {
+        patrimonio_liquido: pesos(liquidTotal(accs)), por_tipo: byKind,
+        cuentas: accs.map((x) => ({ id: x.id, nombre: cleanLabel(x.name), institucion: x.institution ? cleanLabel(x.institution) : null, tipo: x.kind, saldo: pesos(x.balanceCents), fecha_saldo: x.asOf, metas: x.goalIds.map((g) => cleanLabel(gname.get(g) ?? String(g))) })),
+      };
     },
   }),
 

@@ -121,10 +121,11 @@ describe("herramientas de UzChat contra la base real", () => {
     expect((await call("top_merchants", { category: "sin categoría" })).data.categoria_filtrada).toBe("Sin categoría");
   });
 
-  it("search_transactions nunca expone notas ni identificadores internos", async () => {
+  it("search_transactions nunca expone notas, códigos de autorización ni cuentas", async () => {
     const r = await executeTool("search_transactions", "{}", ctx);
     expect(r.content).not.toContain("NOTA PRIVADA");
-    expect(r.content).not.toMatch(/auth_code|account_ref|notes|"id"/);
+    // El id del movimiento sí sale (update_expense lo necesita); nunca códigos de autorización, cuentas ni notas.
+    expect(r.content).not.toMatch(/auth_code|account_ref|notes/);
   });
 
   it("spending_over_time: por mes (con ingreso y ahorro), por día y topes", async () => {

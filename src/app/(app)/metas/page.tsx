@@ -14,13 +14,16 @@ import { recapHash } from "@/lib/goals-recap";
 import { formatMXN } from "@/lib/money";
 import { getGoalsOverview } from "@/lib/repo/goals-plan";
 import { getRecap } from "@/lib/repo/goals-recap";
+import { AccountsPanel } from "@/components/AccountsPanel";
+import { listAccounts } from "@/lib/repo/accounts";
+import { localDate } from "@/lib/time";
 
 const money = (c: number) => formatMXN(c, { compact: true });
 const monthYear = (iso: string) => monthLabel(iso.slice(0, 7)).toLowerCase();
 
 export default async function Page() {
   await requirePageUser();
-  const [o, recap] = await Promise.all([getGoalsOverview(), getRecap()]);
+  const [o, recap, accounts] = await Promise.all([getGoalsOverview(), getRecap(), listAccounts()]);
   const { summary: s, capacity: cap } = o;
   const pending = s.plans.filter((p) => p.status !== "done");
   const onTime = s.counts.on_track + s.counts.tight;
@@ -38,6 +41,8 @@ export default async function Page() {
           <IncomeEditor cents={0} variant="button" />
         </div>
       )}
+
+      <AccountsPanel accounts={accounts} goals={o.goals.map((g) => ({ id: g.id, name: g.name }))} today={localDate(new Date())} />
 
       {s.plans.length === 0 ? (
         <Panel><Empty>Aún no tienes metas. Crea una (por ejemplo, “Tesla” para abril 2027) y te digo cuánto apartar y si llegas.</Empty></Panel>
@@ -130,7 +135,7 @@ export default async function Page() {
 
           <p className="px-1 text-[11px] leading-relaxed text-faint">
             Cómo se calcula: te sobra lo que queda de tu ingreso mensual después del gasto típico ({o.monthsUsed.length ? `promedio de ${o.monthsUsed.map((m) => monthLabel(m, true)).join(", ")}` : "proyección del mes en curso"}). Ese excedente se reparte
-            en orden de prioridad (y fecha) entre tus metas; no incluye ingresos extra (aguinaldo, bonos) ni rendimientos. El ahorro de cada meta lo actualizas tú.{" "}
+            en orden de prioridad (y fecha) entre tus metas; no incluye ingresos extra (aguinaldo, bonos) ni rendimientos. El ahorro de cada meta lo actualizas tú, o se calcula solo si la ligas a tus cuentas.{" "}
             <Link href="/configuracion" className="underline underline-offset-2">Ingreso y ajustes</Link>.
           </p>
         </>

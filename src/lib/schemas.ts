@@ -59,6 +59,14 @@ export const transactionSchema = z
     msi_months: z.number().int().min(MSI_MIN).max(MSI_MAX).nullish(),
     /** La persona confirmó que NO es la compra parecida que ya estaba registrada. */
     allow_duplicate: z.boolean().optional(),
+    /** Tipo: solo 'expense' cuenta en los totales de gasto. */
+    kind: z.enum(["expense", "card_payment", "transfer", "saving", "income"]).optional(),
+    /** Mes al que corresponde (YYYY-MM); null = el de la fecha. */
+    assigned_month: z.string().regex(MONTH_RE).nullable().optional(),
+    /** Fuera de meta: cuenta en el mes pero no contra el tope de gasto variable. */
+    off_budget: z.boolean().optional(),
+    /** Cuenta como gasto fijo. */
+    is_fixed: z.boolean().optional(),
   })
   .strict();
 
@@ -103,7 +111,7 @@ export const listQuery = z.object({
   msi: flag.optional(),
   recurring: flag.optional(),
   sort: z.enum(SORT_IDS).optional(),
-  kind: z.enum(["expense", "card_payment", "all"]).optional(),
+  kind: z.enum(["expense", "card_payment", "other", "all"]).optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
   offset: z.coerce.number().int().min(0).optional(),
 }).superRefine((v, ctx) => {
@@ -135,6 +143,8 @@ export const fixedChargeSchema = z
     notes: optText(300),
     /** Registrar también los cobros anteriores a hoy (por omisión se asume que ya están en tus movimientos). */
     include_past: z.boolean().optional(),
+    /** 1 = se carga antes y corresponde al mes siguiente (p. ej. se domicilia el 31-dic por enero). */
+    month_offset: z.number().int().min(0).max(1).optional(),
   })
   .strict();
 
@@ -147,7 +157,27 @@ export const fixedChargePatchSchema = z
     category_id: z.number().int().positive().nullable().optional(),
     payments: z.number().int().min(1).max(600).nullable().optional(),
     notes: optText(300).optional(),
+    month_offset: z.number().int().min(0).max(1).optional(),
     /** "end" = terminarlo hoy; "resume" = reactivarlo. */
     action: z.enum(["end", "resume"]).optional(),
+  })
+  .strict();
+
+/** Cuenta o instrumento con saldo (banco, cajita, CETES, efectivo). `goal_ids` liga metas: su ahorrado = suma de saldos. */
+export const accountSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80),
+    institution: optText(80),
+    kind: z.enum(["banco", "ahorro", "inversion", "efectivo"]),
+    balance: z.union([z.string().trim().min(1).max(32), z.number()]).transform((v, ctx) => {
+      try {
+        return parseAmountToCents(v);
+      } catch (e) {
+        ctx.addIssue({ code: "custom", message: (e as Error).message });
+        return z.NEVER;
+      }
+    }),
+    as_of: z.string().refine(isRealDate, "fecha inválida (YYYY-MM-DD)").optional(),
+    goal_ids: z.array(z.number().int().positive()).max(20).optional(),
   })
   .strict();

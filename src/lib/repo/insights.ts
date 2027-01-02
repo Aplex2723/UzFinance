@@ -56,26 +56,26 @@ export async function getInsights(month: string, now = new Date()): Promise<Insi
     dailyTotals(day(month, 1), day(month, cut)),
     dailyTotals(day(prev, 1), day(prev, prevCut)),
     query<{ m: string; cents: number; n: number }>(
-      `SELECT FORMAT(occurred_date,'yyyy-MM') AS m, CAST(SUM(amount_cents) AS float) AS cents, COUNT(*) AS n
-       FROM dbo.transactions WHERE kind='expense' AND occurred_date BETWEEN @from AND @to GROUP BY FORMAT(occurred_date,'yyyy-MM')`,
+      `SELECT FORMAT(budget_date,'yyyy-MM') AS m, CAST(SUM(amount_cents) AS float) AS cents, COUNT(*) AS n
+       FROM dbo.transactions WHERE kind='expense' AND budget_date BETWEEN @from AND @to GROUP BY FORMAT(budget_date,'yyyy-MM')`,
       { from: t.date(day(firstHistory, 1)), to: t.date(day(month, dim)) },
     ),
     query<{ n: number; cents: number }>(
       `SELECT COUNT(*) AS n, CAST(ISNULL(SUM(amount_cents), 0) AS float) AS cents
-       FROM dbo.transactions WHERE kind='expense' AND amount_cents > 0 AND occurred_date BETWEEN @from AND @to`,
+       FROM dbo.transactions WHERE kind='expense' AND amount_cents > 0 AND budget_date BETWEEN @from AND @to`,
       { from: t.date(day(month, 1)), to: t.date(day(month, cut)) },
     ),
     query<{ name: string | null; color: string | null; cur: number; prv: number }>(
       `SELECT k.name, k.color,
-         CAST(ISNULL(SUM(CASE WHEN x.occurred_date BETWEEN @cf AND @ct THEN x.amount_cents END),0) AS float) AS cur,
-         CAST(ISNULL(SUM(CASE WHEN x.occurred_date BETWEEN @pf AND @pt THEN x.amount_cents END),0) AS float) AS prv
+         CAST(ISNULL(SUM(CASE WHEN x.budget_date BETWEEN @cf AND @ct THEN x.amount_cents END),0) AS float) AS cur,
+         CAST(ISNULL(SUM(CASE WHEN x.budget_date BETWEEN @pf AND @pt THEN x.amount_cents END),0) AS float) AS prv
        FROM dbo.transactions x LEFT JOIN dbo.categories k ON k.id = x.category_id
-       WHERE x.kind='expense' AND x.occurred_date BETWEEN @pf AND @ct GROUP BY k.name, k.color`,
+       WHERE x.kind='expense' AND x.budget_date BETWEEN @pf AND @ct GROUP BY k.name, k.color`,
       { cf: t.date(day(month, 1)), ct: t.date(day(month, cut)), pf: t.date(day(prev, 1)), pt: t.date(day(prev, prevCut)) },
     ),
     query<{ merchant: string; cents: number; n: number }>(
       `SELECT TOP 6 merchant_normalized AS merchant, CAST(SUM(amount_cents) AS float) AS cents, COUNT(*) AS n
-       FROM dbo.transactions WHERE kind='expense' AND occurred_date BETWEEN @from AND @to
+       FROM dbo.transactions WHERE kind='expense' AND budget_date BETWEEN @from AND @to
        GROUP BY merchant_normalized HAVING SUM(amount_cents) > 0 ORDER BY SUM(amount_cents) DESC`,
       { from: t.date(day(month, 1)), to: t.date(day(month, cut)) },
     ),

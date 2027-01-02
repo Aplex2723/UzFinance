@@ -11,7 +11,7 @@ import { Dialog } from "./ui/Dialog";
 /** Lo que el editor necesita de un gasto fijo existente (sale de getFixedOverview). */
 export type FixedEditable = {
   id: number; name: string; amountCents: number; cardId: number; categoryId: number | null; firstOn: string; nTotal: number | null;
-  notes: string | null; status: "active" | "finished" | "ended"; paid: number; postedCount: number;
+  notes: string | null; status: "active" | "finished" | "ended"; paid: number; postedCount: number; monthOffset?: number;
 };
 
 const toCents = (s: string) => {
@@ -30,6 +30,7 @@ export function FixedChargeEditor({ charge, cards, categories, today }: { charge
   const [endless, setEndless] = useState(charge ? charge.nTotal === null : false);
   const [payments, setPayments] = useState(charge?.nTotal ? String(charge.nTotal) : "");
   const [includePast, setIncludePast] = useState(false);
+  const [early, setEarly] = useState(!!charge?.monthOffset);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteTx, setDeleteTx] = useState(false);
 
@@ -59,6 +60,7 @@ export function FixedChargeEditor({ charge, cards, categories, today }: { charge
       category_id: cat ? Number(cat) : null,
       payments: n,
       notes: String(f.get("notes") ?? "").trim() || null,
+      month_offset: early ? 1 : 0,
     };
     setBusy(true); setError(null);
     const r = charge
@@ -141,6 +143,10 @@ export function FixedChargeEditor({ charge, cards, categories, today }: { charge
               {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
+          <label className="flex items-start gap-2 text-[12px] text-muted">
+            <input type="checkbox" className="mt-0.5" checked={early} onChange={(e) => setEarly(e.target.checked)} />
+            <span>Se cobra por adelantado: cuenta en el mes siguiente (p. ej. se domicilia el 31 de diciembre y corresponde a enero).</span>
+          </label>
           <div>
             <label className="label" htmlFor="fx-notes">Notas (opcional)</label>
             <input id="fx-notes" name="notes" maxLength={300} defaultValue={charge?.notes ?? ""} className="field" />

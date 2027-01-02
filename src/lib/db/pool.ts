@@ -80,6 +80,8 @@ export const t = {
   dt: (value: Date) => ({ type: sql.DateTime2, value }),
   dec: (value: number | null) => ({ type: sql.Decimal(4, 3), value }),
   dec2: (value: number | null) => ({ type: sql.Decimal(6, 2), value }),
+  /** Tipo de cambio (DECIMAL(12,6)). */
+  fx: (value: number | null) => ({ type: sql.Decimal(12, 6), value }),
 };
 type Param = ReturnType<(typeof t)[keyof typeof t]>;
 

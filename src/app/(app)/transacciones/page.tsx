@@ -51,8 +51,9 @@ export default async function Page({ searchParams }: PageProps<"/transacciones">
     <>
       <PageTitle title="Transacciones" subtitle={`${total.toLocaleString("es-MX")} ${total === 1 ? "movimiento" : "movimientos"}${filtered ? " con los filtros actuales" : ""}`} />
       <nav aria-label="Tipo de movimiento" className="mb-3 flex gap-2">
-        <Link href={href({ ...view, kind: "expense", page: 1 }, today)} className={`btn !h-10 ${view.kind !== "card_payment" ? "btn-primary" : ""}`} aria-current={view.kind !== "card_payment" ? "page" : undefined}>Gastos</Link>
-        <Link href={href({ ...view, kind: "card_payment", page: 1 }, today)} className={`btn !h-10 ${view.kind === "card_payment" ? "btn-primary" : ""}`} aria-current={view.kind === "card_payment" ? "page" : undefined}>Pagos de tarjeta</Link>
+        {([["expense", "Gastos"], ["card_payment", "Pagos de tarjeta"], ["other", "Transferencias, ahorro e ingresos"]] as const).map(([k, label]) => (
+          <Link key={k} href={href({ ...view, kind: k, page: 1 }, today)} className={`btn !h-10 ${view.kind === k ? "btn-primary" : ""}`} aria-current={view.kind === k ? "page" : undefined}>{label}</Link>
+        ))}
       </nav>
       <TxFiltersProvider view={view} today={today}>
         <PendingDim><TxInsights summary={summary} view={view} today={today} /></PendingDim>

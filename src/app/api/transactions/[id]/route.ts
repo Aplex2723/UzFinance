@@ -16,7 +16,7 @@ export const PUT = protectedRoute<P>(async ({ req, params }) => {
   const b = await readJson(req, transactionSchema);
   let r;
   try {
-    r = await updateTransaction(id, { occurredAt: new Date(b.date), amountCents: b.amount, merchant: b.merchant, cardId: b.card_id, categoryId: b.category_id, notes: b.notes });
+    r = await updateTransaction(id, { occurredAt: new Date(b.date), amountCents: b.amount, merchant: b.merchant, cardId: b.card_id, categoryId: b.category_id, notes: b.notes, kind: b.kind, assignedMonth: b.assigned_month, offBudget: b.off_budget, isFixed: b.is_fixed });
   } catch (e) {
     if ((e as { number?: number }).number === 547) throw new HttpError(400, "Tarjeta o categoría inexistente");
     throw e;

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { getCategorizer } from "@/lib/categorizer";
 import { query, t, isUniqueViolation } from "@/lib/db/pool";
-import { dueSeqs, FIXED_MAX_PAYMENTS, monthLoad, occurrenceOn, occurrencesBefore, projectFixed, type FixedLike, type FixedView } from "@/lib/fixed";
+import { assignedMonthOf, dueSeqs, FIXED_MAX_PAYMENTS, monthLoad, occurrenceOn, occurrencesBefore, projectFixed, type FixedLike, type FixedView } from "@/lib/fixed";
 import { normalizeMerchant } from "@/lib/merchant";
 import { localDate } from "@/lib/time";
 import { cdmxAt } from "@/lib/whatsapp/when";
@@ -23,16 +23,16 @@ export class FixedError extends Error {}
 
 type DbRow = {
   id: number; name: string; amount_cents: number; card_id: number; category_id: number | null; first_on: string; n_total: number | null;
-  posted_count: number; ended_on: string | null; notes: string | null; card_name: string; card_color: string; category_name: string | null;
+  posted_count: number; ended_on: string | null; month_offset: number; notes: string | null; card_name: string; card_color: string; category_name: string | null;
 };
 
 const SELECT = `SELECT f.id, f.name, CAST(f.amount_cents AS float) AS amount_cents, f.card_id, f.category_id, CONVERT(char(10), f.first_on, 23) AS first_on,
-  f.n_total, f.posted_count, CONVERT(char(10), f.ended_on, 23) AS ended_on, f.notes, c.name AS card_name, c.color AS card_color, k.name AS category_name
+  f.n_total, f.posted_count, CONVERT(char(10), f.ended_on, 23) AS ended_on, f.month_offset, f.notes, c.name AS card_name, c.color AS card_color, k.name AS category_name
   FROM dbo.fixed_charges f JOIN dbo.cards c ON c.id = f.card_id LEFT JOIN dbo.categories k ON k.id = f.category_id`;
 
 const toRow = (r: DbRow): FixedRow => ({
   id: Number(r.id), name: r.name, amountCents: Number(r.amount_cents), cardId: Number(r.card_id), categoryId: r.category_id === null ? null : Number(r.category_id),
-  firstOn: r.first_on, nTotal: r.n_total === null ? null : Number(r.n_total), postedCount: Number(r.posted_count), endedOn: r.ended_on,
+  firstOn: r.first_on, nTotal: r.n_total === null ? null : Number(r.n_total), postedCount: Number(r.posted_count), endedOn: r.ended_on, monthOffset: Number(r.month_offset ?? 0),
   notes: r.notes, cardName: r.card_name, cardColor: r.card_color, categoryName: r.category_name,
 });
 
@@ -84,6 +84,8 @@ export type FixedInput = {
   notes?: string | null;
   /** true = registrar también los cobros anteriores a hoy (por omisión se asume que ya están en tus movimientos). */
   includePast?: boolean;
+  /** 1 = se carga antes y corresponde al mes siguiente. */
+  monthOffset?: number;
 };
 
 async function assertCard(cardId: number) {
@@ -111,11 +113,11 @@ export async function createFixedCharge(i: FixedInput, now = new Date()): Promis
   }
   const skippedPast = i.includePast ? 0 : occurrencesBefore({ firstOn: i.firstOn, nTotal: i.nTotal, endedOn: null }, today);
   const r = await query<{ id: number }>(
-    `INSERT dbo.fixed_charges (name, amount_cents, card_id, category_id, first_on, n_total, posted_count, notes)
-     OUTPUT INSERTED.id VALUES (@name, @amt, @card, @cat, @first, @n, @posted, @notes)`,
+    `INSERT dbo.fixed_charges (name, amount_cents, card_id, category_id, first_on, n_total, posted_count, month_offset, notes)
+     OUTPUT INSERTED.id VALUES (@name, @amt, @card, @cat, @first, @n, @posted, @moff, @notes)`,
     {
       name: t.str(i.name.trim().slice(0, 120)), amt: t.big(i.amountCents), card: t.int(i.cardId), cat: t.int(categoryId),
-      first: t.date(i.firstOn), n: t.int(i.nTotal), posted: t.int(skippedPast), notes: t.str(i.notes?.trim().slice(0, 300) || null),
+      first: t.date(i.firstOn), n: t.int(i.nTotal), posted: t.int(skippedPast), moff: t.int(i.monthOffset ? 1 : 0), notes: t.str(i.notes?.trim().slice(0, 300) || null),
     },
   );
   const id = Number(r[0].id);
@@ -124,7 +126,7 @@ export async function createFixedCharge(i: FixedInput, now = new Date()): Promis
   return { charge: projectFixed(row, today), posted, skippedPast };
 }
 
-export type FixedPatch = { name?: string; amountCents?: number; cardId?: number; categoryId?: number | null; nTotal?: number | null; notes?: string | null };
+export type FixedPatch = { name?: string; amountCents?: number; cardId?: number; categoryId?: number | null; nTotal?: number | null; notes?: string | null; monthOffset?: number };
 
 /** Edita un gasto fijo: solo afecta a los cobros FUTUROS (los ya registrados se editan como cualquier movimiento). */
 export async function updateFixedCharge(id: number, p: FixedPatch, now = new Date()): Promise<FixedChargeView | null> {
@@ -135,10 +137,10 @@ export async function updateFixedCharge(id: number, p: FixedPatch, now = new Dat
   if (next.nTotal !== null && next.nTotal < cur.postedCount) throw new FixedError(`Ya se registraron ${cur.postedCount} pagos: el total no puede ser menor`);
   if (p.cardId !== undefined && p.cardId !== cur.cardId) await assertCard(p.cardId);
   await query(
-    `UPDATE dbo.fixed_charges SET name=@name, amount_cents=@amt, card_id=@card, category_id=@cat, n_total=@n, notes=@notes, updated_at=SYSUTCDATETIME() WHERE id=@id`,
+    `UPDATE dbo.fixed_charges SET name=@name, amount_cents=@amt, card_id=@card, category_id=@cat, n_total=@n, month_offset=@moff, notes=@notes, updated_at=SYSUTCDATETIME() WHERE id=@id`,
     {
       id: t.int(id), name: t.str(next.name.trim().slice(0, 120)), amt: t.big(next.amountCents), card: t.int(p.cardId ?? cur.cardId),
-      cat: t.int(p.categoryId === undefined ? cur.categoryId : p.categoryId), n: t.int(next.nTotal),
+      cat: t.int(p.categoryId === undefined ? cur.categoryId : p.categoryId), n: t.int(next.nTotal), moff: t.int((p.monthOffset ?? cur.monthOffset) ? 1 : 0),
       notes: t.str(p.notes === undefined ? cur.notes : p.notes?.trim().slice(0, 300) || null),
     },
   );
@@ -191,12 +193,12 @@ async function postCharge(id: number, today: string): Promise<number> {
     const label = row.nTotal !== null ? `Gasto fijo · pago ${seq + 1} de ${row.nTotal}` : "Gasto fijo";
     try {
       await query(
-        `INSERT dbo.transactions (occurred_at, occurred_date, amount_cents, merchant_raw, merchant_normalized, card_id, category_id, category_source, kind, source, sources, dedupe_hash, notes, fixed_charge_id, fixed_seq)
-         VALUES (@at, @date, @amt, @raw, @norm, @card, @cat, @csrc, 'expense', 'manual', @srcs, @hash, @notes, @fid, @seq)`,
+        `INSERT dbo.transactions (occurred_at, occurred_date, amount_cents, merchant_raw, merchant_normalized, card_id, category_id, category_source, kind, source, sources, dedupe_hash, notes, fixed_charge_id, fixed_seq, is_fixed, assigned_month)
+         VALUES (@at, @date, @amt, @raw, @norm, @card, @cat, @csrc, 'expense', 'manual', @srcs, @hash, @notes, @fid, @seq, 1, @am)`,
         {
           at: t.dt(cdmxAt(on)), date: t.date(on), amt: t.big(row.amountCents), raw: t.str(row.name), norm: t.str(norm), card: t.int(row.cardId),
           cat: t.int(row.categoryId), csrc: t.varchar(row.categoryId !== null ? "manual" : null), srcs: t.varchar(FIXED_SOURCE), hash: t.char(chargeHash(id, seq)),
-          notes: t.str(label), fid: t.int(id), seq: t.int(seq),
+          notes: t.str(label), fid: t.int(id), seq: t.int(seq), am: t.char(row.monthOffset ? assignedMonthOf(row, on) : null),
         },
       );
       inserted++;

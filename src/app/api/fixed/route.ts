@@ -10,7 +10,7 @@ export const POST = protectedRoute(async ({ req }) => {
   const b = await readJson(req, fixedChargeSchema);
   try {
     const r = await createFixedCharge({
-      name: b.name, amountCents: b.amount, cardId: b.card_id, categoryId: b.category_id, firstOn: b.first_on, nTotal: b.payments, notes: b.notes, includePast: b.include_past,
+      name: b.name, amountCents: b.amount, cardId: b.card_id, categoryId: b.category_id, firstOn: b.first_on, nTotal: b.payments, notes: b.notes, includePast: b.include_past, monthOffset: b.month_offset,
     });
     return json(r, 201);
   } catch (e) {

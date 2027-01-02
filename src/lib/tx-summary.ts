@@ -93,7 +93,7 @@ export function dailyAverage(totalCents: number, days: number, count: number): n
 }
 
 export type TxSummary = {
-  kind: "expense" | "card_payment" | "all";
+  kind: "expense" | "card_payment" | "other" | "all";
   /** Suma neta: los reembolsos (monto negativo) restan. */
   totalCents: number;
   /** Todos los movimientos del conjunto filtrado (incluye reembolsos). */

@@ -24,7 +24,11 @@ function TransactionForm({ cards, categories, editing, msiPreset, onDone }: { ca
   const router = useRouter();
   const selectable = cards.filter((c) => c.active || c.id === editing?.card_id);
   const [cardId, setCardId] = useState<number | undefined>(editing?.card_id ?? (msiPreset ? selectable.find((c) => !isDebitCard(c))?.id : undefined) ?? selectable[0]?.id);
-  const [kind, setKind] = useState(editing && editing.amount_cents < 0 ? "refund" : "expense");
+  const [kind, setKind] = useState<string>(editing ? (editing.kind !== "expense" ? editing.kind : editing.amount_cents < 0 ? "refund" : "expense") : "expense");
+  const [assigned, setAssigned] = useState(editing?.assigned_month ?? "");
+  const [offBudget, setOffBudget] = useState(editing?.off_budget ?? false);
+  const [isFixed, setIsFixed] = useState(editing?.is_fixed ?? false);
+  const [more, setMore] = useState(!!(editing && (editing.assigned_month || editing.off_budget || editing.is_fixed)));
   const [months, setMonths] = useState<number | null>(msiPreset ? 3 : null);
   const [amountText, setAmountText] = useState(editing ? (Math.abs(editing.amount_cents) / 100).toFixed(2) : "");
   const [similar, setSimilar] = useState<{ found: Similar; body: Record<string, unknown> } | null>(null);
@@ -53,6 +57,10 @@ function TransactionForm({ cards, categories, editing, msiPreset, onDone }: { ca
       card_id: Number(f.get("card_id")),
       category_id: f.get("category_id") ? Number(f.get("category_id")) : null,
       notes: String(f.get("notes") ?? "") || null,
+      kind: kind === "refund" ? "expense" : kind,
+      assigned_month: assigned || null,
+      off_budget: offBudget,
+      is_fixed: isFixed,
     };
     const msi = msiAllowed && months ? months : null;
     if (editing) {
@@ -132,7 +140,12 @@ function TransactionForm({ cards, categories, editing, msiPreset, onDone }: { ca
           <select id="tx-kind" name="kind" value={kind} onChange={(e) => setKind(e.target.value)} className="field">
             <option value="expense">Gasto</option>
             <option value="refund">Reembolso</option>
+            <option value="transfer">Transferencia entre cuentas</option>
+            <option value="saving">Ahorro / inversión</option>
+            <option value="income">Ingreso</option>
+            <option value="card_payment">Pago de tarjeta</option>
           </select>
+          {kind !== "expense" && kind !== "refund" && <p className="mt-1 text-[11px] text-muted">No cuenta en tus totales de gasto.</p>}
         </div>
       </div>
       <div className="grid grid-cols-2 gap-3">
@@ -170,6 +183,25 @@ function TransactionForm({ cards, categories, editing, msiPreset, onDone }: { ca
         <label className="label" htmlFor="tx-notes">Notas</label>
         <input id="tx-notes" name="notes" maxLength={500} defaultValue={editing?.notes ?? ""} className="field" />
       </div>
+      {more ? (
+        <div className="grid gap-2.5 rounded-xl border border-line p-3" data-testid="tx-more">
+          <div>
+            <label className="label" htmlFor="tx-assigned">Cuenta en el mes (si no es el de la fecha)</label>
+            <input id="tx-assigned" type="month" value={assigned} onChange={(e) => setAssigned(e.target.value)} className="field" placeholder="2027-01" />
+            <p className="mt-1 text-[11px] text-faint">P. ej. se cargó el 31 de diciembre pero corresponde a enero.</p>
+          </div>
+          <label className="flex items-start gap-2 text-[12px] text-muted">
+            <input type="checkbox" className="mt-0.5" checked={offBudget} onChange={(e) => setOffBudget(e.target.checked)} />
+            <span>Fuera de meta: cuenta en el mes pero no contra tu tope de gasto variable (regalos, extraordinarios).</span>
+          </label>
+          <label className="flex items-start gap-2 text-[12px] text-muted">
+            <input type="checkbox" className="mt-0.5" checked={isFixed} onChange={(e) => setIsFixed(e.target.checked)} />
+            <span>Es un gasto fijo (renta, crédito…).</span>
+          </label>
+        </div>
+      ) : (
+        <button type="button" className="justify-self-start text-[12px] text-muted underline" onClick={() => setMore(true)}>Más opciones (mes, fuera de meta, fijo)</button>
+      )}
       {error && <p role="alert" className="text-down">{error}</p>}
       <button className="btn btn-primary !h-10" disabled={busy}>{busy ? "Guardando…" : editing ? "Guardar cambios" : msiAllowed && months ? `Agregar a ${months} MSI` : "Agregar gasto"}</button>
     </form>

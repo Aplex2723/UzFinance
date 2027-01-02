@@ -30,11 +30,11 @@ export async function getGoalsOverview(now = new Date()): Promise<GoalsOverview>
     listGoals(),
     getMonthlyIncome(),
     query<{ m: string; cents: number }>(
-      `SELECT FORMAT(occurred_date,'yyyy-MM') AS m, CAST(SUM(amount_cents) AS float) AS cents
-       FROM dbo.transactions WHERE kind='expense' AND occurred_date BETWEEN @from AND @to GROUP BY FORMAT(occurred_date,'yyyy-MM')`,
+      `SELECT FORMAT(budget_date,'yyyy-MM') AS m, CAST(SUM(amount_cents) AS float) AS cents
+       FROM dbo.transactions WHERE kind='expense' AND budget_date BETWEEN @from AND @to GROUP BY FORMAT(budget_date,'yyyy-MM')`,
       { from: t.date(`${shiftMonth(month, -6)}-01`), to: t.date(today) },
     ),
-    query<{ d: string | null }>("SELECT CONVERT(char(10), MIN(occurred_date), 23) AS d FROM dbo.transactions WHERE kind='expense'"),
+    query<{ d: string | null }>("SELECT CONVERT(char(10), MIN(budget_date), 23) AS d FROM dbo.transactions WHERE kind='expense'"),
   ]);
 
   const firstDate = first[0]?.d ?? null;
@@ -53,7 +53,7 @@ export async function getGoalsOverview(now = new Date()): Promise<GoalsOverview>
     const rows = await query<{ name: string | null; cents: number }>(
       `SELECT k.name, CAST(SUM(x.amount_cents) AS float) AS cents
        FROM dbo.transactions x LEFT JOIN dbo.categories k ON k.id = x.category_id
-       WHERE x.kind='expense' AND FORMAT(x.occurred_date,'yyyy-MM') IN (${used.map((_, i) => `@m${i}`).join(",")})
+       WHERE x.kind='expense' AND FORMAT(x.budget_date,'yyyy-MM') IN (${used.map((_, i) => `@m${i}`).join(",")})
        GROUP BY k.name HAVING SUM(x.amount_cents) > 0`,
       Object.fromEntries(used.map((m, i) => [`m${i}`, t.str(m)])),
     );

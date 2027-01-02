@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { TxKind } from "@/lib/types";
 import type { Categorizer } from "@/lib/categorizer";
 import { query, t } from "@/lib/db/pool";
 import { normalizeMerchant } from "@/lib/merchant";
@@ -140,7 +141,7 @@ type Candidate = {
   time: string | null;
   merchant: string;
   cents: number;
-  kind: "expense" | "card_payment";
+  kind: "expense" | "card_payment" | "saving";
   categoryName?: string;
   notes?: string;
   planId?: number;
@@ -219,6 +220,11 @@ export async function importStatements(
       if (tx.amount_cents === 0) { skip(stat, "monto cero"); continue; }
       if (tx.type === "transfer_own") { skip(stat, "traspaso propio"); continue; }
       if (tx.type === "income") { skip(stat, "ingreso"); continue; }
+      // Traspaso a ahorro/inversión (cajitas, CETES, fondos): se registra como 'ahorro', fuera de los totales de gasto.
+      if (tx.type === "transfer_out" && SAVING_RE.test(normalizeMerchant(tx.merchant))) {
+        cands.push({ ...common, cents: Math.abs(tx.amount_cents), kind: "saving" });
+        continue;
+      }
       if (tx.type === "payment" || tx.type === "domiciliation_card_payment") {
         cands.push({ ...common, cents: Math.abs(tx.amount_cents), kind: "card_payment" });
         continue;
@@ -356,13 +362,15 @@ export async function importStatements(
 }
 
 /** `fixed`: cobro de un gasto fijo (src/lib/repo/fixed.ts). Su fecha es la programada y el banco a veces cobra días después. */
-type Existing = { id: number; cardId: number; cents: number; date: string; kind: "expense" | "card_payment"; fixed: boolean };
+type Existing = { id: number; cardId: number; cents: number; date: string; kind: TxKind; fixed: boolean };
 const FIXED_MATCH_DAYS = 5;
+/** Transferencias que son ahorro o inversión (se comparan contra el comercio normalizado, en mayúsculas sin acentos). */
+const SAVING_RE = /\b(AHORRO|CAJITA|CAJITAS|CETES|CETESDIRECTO|INVERSION|INVERSIONES|GBM|FONDO DE INVERSION|APARTADO)\b/;
 
 async function loadExisting(cands: { date: string }[]): Promise<Existing[]> {
   if (!cands.length) return [];
   const dates = cands.map((c) => c.date).sort();
-  const rows = await query<{ id: number; card_id: number; cents: number; d: string; kind: "expense" | "card_payment"; fixed: number }>(
+  const rows = await query<{ id: number; card_id: number; cents: number; d: string; kind: TxKind; fixed: number }>(
     `SELECT id, card_id, CAST(amount_cents AS float) AS cents, CONVERT(char(10), occurred_date, 23) AS d, kind,
        CASE WHEN fixed_charge_id IS NOT NULL THEN 1 ELSE 0 END AS fixed
      FROM dbo.transactions WHERE occurred_date BETWEEN @lo AND @hi`,

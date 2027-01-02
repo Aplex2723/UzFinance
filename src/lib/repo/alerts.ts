@@ -253,7 +253,7 @@ async function checkDuplicates(row: TxRow, tx: TxFacts, cfg: AlertConfig, budget
 async function checkDailySpike(cfg: AlertConfig, today: string, budget: Budget) {
   const rows = await query<{ id: number; d: string; c: number; cat: number | null; m: string; rec: boolean | number }>(
     `SELECT id, CONVERT(char(10), occurred_date, 23) AS d, CAST(amount_cents AS float) AS c, category_id AS cat, merchant_normalized AS m, is_recurring AS rec
-     FROM dbo.transactions WHERE kind='expense' AND amount_cents>0 AND occurred_date BETWEEN @from AND @to`,
+     FROM dbo.transactions WHERE kind='expense' AND amount_cents>0 AND is_fixed=0 AND occurred_date BETWEEN @from AND @to`,
     { from: t.date(addDays(today, -30)), to: t.date(today) },
   );
   // Lo silenciado y lo recurrente (renta, suscripciones) no cuenta como "gasto del día".

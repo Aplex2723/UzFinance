@@ -21,13 +21,14 @@ const SELECT = `
          x.card_id, c.name AS card_name, c.issuer, x.category_id, k.name AS category_name, k.color AS category_color,
          x.source, x.notes, x.kind, x.is_recurring, x.sources, x.auth_code, x.account_ref,
          x.category_source, CAST(x.category_confidence AS float) AS category_confidence, x.plan_id,
+         x.fixed_charge_id, x.is_fixed, x.off_budget, x.assigned_month,
          CAST(CASE WHEN ${UNCONFIRMED_SQL} THEN 1 ELSE 0 END AS bit) AS unconfirmed
   FROM dbo.transactions x
   JOIN dbo.cards c ON c.id = x.card_id
   LEFT JOIN dbo.categories k ON k.id = x.category_id`;
 
-type Row = Omit<Transaction, "occurred_at" | "is_recurring" | "unconfirmed"> & { occurred_at: Date; is_recurring: boolean | number; unconfirmed: boolean | number };
-const map = (r: Row): Transaction => ({ ...r, occurred_at: r.occurred_at.toISOString(), is_recurring: !!r.is_recurring, unconfirmed: !!r.unconfirmed });
+type Row = Omit<Transaction, "occurred_at" | "is_recurring" | "unconfirmed" | "is_fixed" | "off_budget"> & { occurred_at: Date; is_recurring: boolean | number; unconfirmed: boolean | number; is_fixed: boolean | number; off_budget: boolean | number };
+const map = (r: Row): Transaction => ({ ...r, occurred_at: r.occurred_at.toISOString(), is_recurring: !!r.is_recurring, unconfirmed: !!r.unconfirmed, is_fixed: !!r.is_fixed, off_budget: !!r.off_budget });
 
 export type TxFilter = TxCriteria & {
   /** Una tarjeta (se suma a `cardIds`). */
@@ -56,7 +57,7 @@ const ORDER_BY: Record<TxSort, string> = {
  * Requiere los alias `x` (transactions) y `c` (cards).
  */
 function buildWhere(f: TxFilter, opts: { skipCards?: boolean } = {}): { where: string; params: Params } {
-  const where: string[] = [f.kind === "all" ? "1=1" : `x.kind = '${f.kind === "card_payment" ? "card_payment" : "expense"}'`];
+  const where: string[] = [f.kind === "all" ? "1=1" : f.kind === "other" ? "x.kind IN ('transfer','saving','income')" : `x.kind = '${f.kind === "card_payment" ? "card_payment" : "expense"}'`];
   const params: Params = {};
   if (f.q) {
     where.push(f.qMerchantOnly ? "(x.merchant_normalized LIKE @q ESCAPE '\\' OR x.merchant_raw LIKE @q ESCAPE '\\')" : "(x.merchant_normalized LIKE @q ESCAPE '\\' OR x.merchant_raw LIKE @q ESCAPE '\\' OR x.notes LIKE @q ESCAPE '\\')");
@@ -73,11 +74,11 @@ function buildWhere(f: TxFilter, opts: { skipCards?: boolean } = {}): { where: s
   if (f.categoryId === "none") where.push("x.category_id IS NULL");
   else if (f.categoryId) { where.push("x.category_id = @cat"); params.cat = t.int(f.categoryId); }
   if (f.month) {
-    where.push("x.occurred_date >= @mfrom AND x.occurred_date < DATEADD(month, 1, @mfrom)");
+    where.push("x.budget_date >= @mfrom AND x.budget_date < DATEADD(month, 1, @mfrom)");
     params.mfrom = t.date(`${f.month}-01`);
   }
-  if (f.from) { where.push("x.occurred_date >= @from"); params.from = t.date(f.from); }
-  if (f.to) { where.push("x.occurred_date <= @to"); params.to = t.date(f.to); }
+  if (f.from) { where.push("x.budget_date >= @from"); params.from = t.date(f.from); }
+  if (f.to) { where.push("x.budget_date <= @to"); params.to = t.date(f.to); }
   // Fuente: la etiqueta está en la lista `sources` ("shortcut,email"): una fila fusionada cuenta para las dos. Varias = O.
   const tokens = [...new Set((f.sources ?? []).flatMap((s) => SOURCE_TOKENS[s] ?? []))];
   if (tokens.length) {
@@ -336,16 +337,26 @@ export type TxPatch = {
   cardId: number;
   categoryId: number | null;
   notes: string | null;
+  /** Campos opcionales (undefined = no tocar al editar; por omisión al crear). */
+  kind?: import("@/lib/types").TxKind;
+  /** YYYY-MM; null o el mismo mes de la fecha = sin mes asignado. */
+  assignedMonth?: string | null;
+  offBudget?: boolean;
+  isFixed?: boolean;
 };
+
+/** Mes asignado normalizado: igual al de la fecha de cargo = ninguno. */
+const normAssigned = (m: string | null | undefined, occurredYmd: string) => (m && m !== occurredYmd.slice(0, 7) ? m : null);
 
 export async function createManual(p: TxPatch): Promise<IngestResult> {
   const merchantNormalized = normalizeMerchant(p.merchant);
   const hash = dedupeHash({ cardId: p.cardId, occurredAt: p.occurredAt, cents: p.amountCents, merchantNormalized, source: "manual" });
   try {
     const r = await query<{ id: number }>(
-      `INSERT dbo.transactions (occurred_at, occurred_date, amount_cents, merchant_raw, merchant_normalized, card_id, category_id, category_source, source, sources, dedupe_hash, notes)
-       OUTPUT INSERTED.id VALUES (@at, @date, @amt, @raw, @norm, @card, @cat, @csrc, 'manual', 'manual', @hash, @notes)`,
+      `INSERT dbo.transactions (occurred_at, occurred_date, amount_cents, merchant_raw, merchant_normalized, card_id, category_id, category_source, source, sources, dedupe_hash, notes, kind, assigned_month, off_budget, is_fixed)
+       OUTPUT INSERTED.id VALUES (@at, @date, @amt, @raw, @norm, @card, @cat, @csrc, 'manual', 'manual', @hash, @notes, @kind, @am, @offb, @fx)`,
       {
+        kind: t.varchar(p.kind ?? "expense"), am: t.char(normAssigned(p.assignedMonth, localDate(p.occurredAt))), offb: t.bit(!!p.offBudget), fx: t.bit(!!p.isFixed),
         at: t.dt(p.occurredAt), date: t.date(localDate(p.occurredAt)), amt: t.big(p.amountCents), raw: t.str(p.merchant),
         norm: t.str(merchantNormalized), card: t.int(p.cardId), cat: t.int(p.categoryId), csrc: t.varchar(p.categoryId === null ? null : "manual"),
         hash: t.char(hash), notes: t.str(p.notes),
@@ -367,6 +378,8 @@ export async function updateTransaction(id: number, p: TxPatch): Promise<boolean
     const r = await query(
       `UPDATE dbo.transactions SET occurred_at=@at, occurred_date=@date, amount_cents=@amt, merchant_raw=@raw, merchant_normalized=@norm,
          card_id=@card, notes=@notes, dedupe_hash=@hash,
+         ${p.kind !== undefined ? "kind=@kind," : ""} ${p.assignedMonth !== undefined ? "assigned_month=@am," : ""}
+         ${p.offBudget !== undefined ? "off_budget=@offb," : ""} ${p.isFixed !== undefined ? "is_fixed=@fx," : ""}
          -- Cambiar la categoría a mano la vuelve "manual" (y alimenta el historial); si no cambió, conserva su origen.
          category_source = CASE WHEN @cat IS NULL THEN NULL WHEN category_id = @cat THEN category_source ELSE 'manual' END,
          category_confidence = CASE WHEN @cat IS NULL OR category_id <> @cat THEN NULL ELSE category_confidence END,
@@ -375,6 +388,10 @@ export async function updateTransaction(id: number, p: TxPatch): Promise<boolean
       {
         id: t.int(id), at: t.dt(p.occurredAt), date: t.date(localDate(p.occurredAt)), amt: t.big(p.amountCents), raw: t.str(p.merchant),
         norm: t.str(merchantNormalized), card: t.int(p.cardId), cat: t.int(p.categoryId), notes: t.str(p.notes), hash: t.char(hash),
+        ...(p.kind !== undefined ? { kind: t.varchar(p.kind) } : {}),
+        ...(p.assignedMonth !== undefined ? { am: t.char(normAssigned(p.assignedMonth, localDate(p.occurredAt))) } : {}),
+        ...(p.offBudget !== undefined ? { offb: t.bit(p.offBudget) } : {}),
+        ...(p.isFixed !== undefined ? { fx: t.bit(p.isFixed) } : {}),
       },
     );
     return r.length > 0;

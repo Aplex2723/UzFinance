@@ -14,7 +14,7 @@ export const PUT = protectedRoute<{ id: string }>(async ({ req, params }) => {
   const b = await readJson(req, fixedChargePatchSchema);
   try {
     let charge = await updateFixedCharge(id, {
-      name: b.name, amountCents: b.amount, cardId: b.card_id, categoryId: b.category_id, nTotal: b.payments, notes: b.notes,
+      name: b.name, amountCents: b.amount, cardId: b.card_id, categoryId: b.category_id, nTotal: b.payments, notes: b.notes, monthOffset: b.month_offset,
     });
     if (charge && b.action === "end") charge = await endFixedCharge(id);
     if (charge && b.action === "resume") charge = await resumeFixedCharge(id);

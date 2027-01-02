@@ -53,5 +53,14 @@ export type Transaction = {
   category_confidence: number | null;
   /** Compra a MSI (plan en installment_plans). */
   plan_id: number | null;
+  /** Cobro generado por un gasto fijo (fixed_charges). */
+  fixed_charge_id: number | null;
+  /** Cuenta como gasto fijo (generado o marcado a mano). */
+  is_fixed: boolean;
+  /** "Fuera de meta": cuenta en el mes, pero no contra el tope de gasto variable. */
+  off_budget: boolean;
+  /** Mes al que corresponde si no es el de la fecha de cargo (YYYY-MM). */
+  assigned_month: string | null;
 };
-export type TxKind = "expense" | "card_payment";
+/** expense = gasto (lo único que cuenta en los totales); transfer = entre cuentas propias; saving = a ahorro/inversión; income = ingreso. */
+export type TxKind = "expense" | "card_payment" | "transfer" | "saving" | "income";

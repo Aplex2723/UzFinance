@@ -18,7 +18,12 @@ export type FixedLike = {
   postedCount: number;
   /** Terminado a mano (YYYY-MM-DD): ningún cobro posterior. */
   endedOn: string | null;
+  /** 1 = se carga antes y corresponde al mes siguiente (p. ej. domiciliado el 31-dic por enero). */
+  monthOffset?: number;
 };
+
+/** Mes al que corresponde el cobro de la fecha `on` ("YYYY-MM"). */
+export const assignedMonthOf = (c: Pick<FixedLike, "monthOffset">, on: string): string => (c.monthOffset ? addMonthsIso(`${on.slice(0, 7)}-01`, c.monthOffset).slice(0, 7) : on.slice(0, 7));
 
 export const FIXED_MAX_PAYMENTS = 600;
 
@@ -80,12 +85,12 @@ export function projectFixed<T extends FixedLike>(c: T, today: string): FixedVie
 
 const addDay = (iso: string) => new Date(Date.parse(`${iso}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
 
-/** Cobros de un mes: cuánto ya se cobró (fecha ≤ hoy) y cuánto falta en lo que resta del mes. */
+/** Cobros que corresponden a un mes (por mes asignado): cuánto ya se cobró (fecha ≤ hoy) y cuánto falta en lo que resta del mes. */
 export function monthLoad(charges: FixedLike[], month: string, today: string): { chargedCents: number; pendingCents: number; items: { id: number; name: string; on: string; cents: number; charged: boolean }[] } {
   const items: { id: number; name: string; on: string; cents: number; charged: boolean }[] = [];
   for (const c of charges) {
-    // El pago de ese mes (si existe): a lo más uno por mes.
-    const k = monthDiff(monthOf(c.firstOn), month);
+    // El pago que corresponde a ese mes (a lo más uno): el de ese mes, o el del mes anterior si se carga por adelantado.
+    const k = monthDiff(monthOf(c.firstOn), month) - (c.monthOffset ?? 0);
     if (k < 0 || !hasOccurrence(c, k)) continue;
     const on = occurrenceOn(c.firstOn, k);
     items.push({ id: c.id, name: c.name, on, cents: c.amountCents, charged: on <= today });

@@ -2,6 +2,7 @@ import { HttpError, json, protectedRoute, readJson } from "@/lib/api";
 import { deleteGoal, getGoalById, updateGoal } from "@/lib/repo/goals";
 import { localDate } from "@/lib/time";
 import { goalBody, rangeToHttp, toGoalInput } from "@/lib/goal-input";
+import { syncGoalSavings } from "@/lib/repo/accounts";
 
 export const dynamic = "force-dynamic";
 
@@ -25,8 +26,11 @@ export const PUT = protectedRoute<{ id: string }>(async ({ req, params }) => {
   // Una fecha pasada solo se rechaza si la cambias; editar el nombre de una meta vencida debe poder hacerse.
   if (input.targetDate < today && input.targetDate !== current.targetDate) throw new HttpError(400, "La fecha de la meta no puede ser pasada");
   try {
-    const goal = await updateGoal(id, input, today);
+    let goal = await updateGoal(id, input, today);
     if (!goal) throw new HttpError(404, "Meta no encontrada");
+    // Si la meta está ligada a cuentas, su "ahorrado" lo dan los saldos (no lo que se tecleó).
+    await syncGoalSavings();
+    goal = (await getGoalById(id)) ?? goal;
     return json({ goal });
   } catch (e) {
     return rangeToHttp(e);

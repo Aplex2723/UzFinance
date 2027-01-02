@@ -27,6 +27,7 @@ export const POST = protectedRoute(async ({ req }) => {
   const at = new Date(b.date);
   const months = b.msi_months ?? null;
   if (months !== null) {
+    if (b.kind && b.kind !== "expense") throw new HttpError(400, "Solo un gasto puede ir a meses sin intereses");
     if (b.amount <= 0) throw new HttpError(400, "Un reembolso no puede ir a meses sin intereses");
     const card = await getCard(b.card_id);
     if (!card) throw new HttpError(400, "Tarjeta inexistente");
@@ -46,7 +47,7 @@ export const POST = protectedRoute(async ({ req }) => {
       }
     }
   }
-  const r = await createManual({ occurredAt: at, amountCents: b.amount, merchant: b.merchant, cardId: b.card_id, categoryId: b.category_id, notes: b.notes });
+  const r = await createManual({ occurredAt: at, amountCents: b.amount, merchant: b.merchant, cardId: b.card_id, categoryId: b.category_id, notes: b.notes, kind: b.kind, assignedMonth: b.assigned_month, offBudget: b.off_budget, isFixed: b.is_fixed });
   if (r.status === "duplicate") throw new HttpError(409, "Ya existe un movimiento idéntico");
   if (r.status !== "inserted") return json(r, 201);
   scheduleTransactionAlerts(r.id);

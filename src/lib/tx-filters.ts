@@ -232,7 +232,8 @@ export function centsToPesos(cents: number): string {
 
 /* -------------------------------------------------------- criterios y vista -- */
 
-export type TxKindFilter = "expense" | "card_payment" | "all";
+/** "other" = transferencias, ahorro e ingresos (no cuentan como gasto). */
+export type TxKindFilter = "expense" | "card_payment" | "other" | "all";
 
 /** Criterios de filtrado (todos opcionales). `TxFilter` del repositorio los extiende con paginación. */
 export type TxCriteria = {
@@ -261,7 +262,7 @@ export type TxView = {
   q: string;
   cardIds: number[];
   categoryId: number | "none" | null;
-  kind: "expense" | "card_payment";
+  kind: "expense" | "card_payment" | "other";
   month: string | null;
   from: string | null;
   to: string | null;
@@ -335,7 +336,8 @@ export function parseTxParams(sp: ParamsLike, today: string): ParsedView {
     }
   }
 
-  if (firstOf(sp, "kind") === "card_payment") v.kind = "card_payment";
+  const kindParam = firstOf(sp, "kind");
+  if (kindParam === "card_payment" || kindParam === "other") v.kind = kindParam;
 
   const month = firstOf(sp, "month");
   let from = firstOf(sp, "from");
@@ -397,7 +399,7 @@ export function serializeTxParams(v: Partial<TxView>, today: string): URLSearchP
   const u = new URLSearchParams();
   const q = (v.q ?? "").trim().slice(0, MAX_Q);
   if (q) u.set("q", q);
-  if (v.kind === "card_payment") u.set("kind", "card_payment");
+  if (v.kind === "card_payment" || v.kind === "other") u.set("kind", v.kind);
   for (const id of [...new Set(v.cardIds ?? [])].slice(0, MAX_CARDS)) u.append("card", String(id));
   if (v.categoryId) u.set("category", String(v.categoryId));
   if (v.month) u.set("month", v.month);
